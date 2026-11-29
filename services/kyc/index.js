@@ -1,11 +1,12 @@
 // services/kyc/index.js
-// Picks the identity provider. KYC_PROVIDER = "mock" (default) | "dojah".
+// Picks the identity provider. KYC_PROVIDER = "mock" (default) | "prembly" | "dojah".
 // The mock is blocked in production unless KYC_ALLOW_MOCK=true, so nobody can
 // pass verification for free by accident.
 import mockProvider from "./providers/mock.provider.js";
 import dojahProvider from "./providers/dojah.provider.js";
+import premblyProvider from "./providers/prembly.provider.js";
 
-const providers = { mock: mockProvider, dojah: dojahProvider };
+const providers = { mock: mockProvider, dojah: dojahProvider, prembly: premblyProvider };
 
 export const getKycProvider = () => {
   const name = (process.env.KYC_PROVIDER || "mock").toLowerCase();
