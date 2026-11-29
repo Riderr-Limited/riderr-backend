@@ -51,11 +51,9 @@ export const reopenKyc = handle((req) => kyc.reopen(req.params.driverId, req.use
 
 export const getKycSelfie = async (req, res) => {
   try {
-    const file = await kyc.getSelfieFile(req.params.driverId);
+    const { buffer, contentType } = await kyc.getSelfieFile(req.params.driverId);
     res.set("Cache-Control", "no-store, private");
-    res.sendFile(file, (err) => {
-      if (err && !res.headersSent) res.status(500).json({ success: false, message: "Could not read selfie" });
-    });
+    res.type(contentType).send(buffer);
   } catch (error) {
     const status = error.name === "CastError" ? 404 : error.statusCode || 500;
     res.status(status).json({ success: false, message: status === 500 ? "Something went wrong" : error.message });

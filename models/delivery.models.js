@@ -199,6 +199,18 @@ const deliverySchema = new mongoose.Schema({
     }
   ],
 
+  // Riders who accepted and then cancelled before pickup. Each time, the
+  // delivery goes back out to other riders (see DISPATCH.md).
+  driverCancellations: [
+    {
+      _id: false,
+      driverId: { type: mongoose.Schema.Types.ObjectId, ref: "Driver" },
+      reason: String,
+      at: { type: Date, default: Date.now },
+    },
+  ],
+  redispatchCount: { type: Number, default: 0 },
+
   // Auto-cancel: set when delivery is created with non-cash payment
   paymentExpiresAt: {
     type: Date,

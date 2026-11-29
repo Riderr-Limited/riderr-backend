@@ -65,7 +65,7 @@ const startAutoExpireJob = () => {
       // Deliveries that are still unassigned (no driverId) and were created at least 1 min ago
       const unassigned = await Delivery.find({
         status: 'created',
-        driverId: { $exists: false },
+        driverId: null, // matches missing too (re-dispatched deliveries)
         createdAt: { $lte: oneMinuteAgo },
         // Only alert once per minute — skip if already alerted in the last 55 seconds
         $or: [

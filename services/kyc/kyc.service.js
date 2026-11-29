@@ -13,7 +13,8 @@ import Driver from "../../models/riders.models.js";
 import Guarantor from "../../models/guarantor.model.js";
 import VerificationServices from "../verification.services.js";
 import { sendNotification } from "../../utils/notification.js";
-import { encrypt, decrypt, hashIdentifier, generateToken, sha256 } from "../../utils/kycCrypto.js";
+import KycFile from "../../models/kycFile.model.js";
+import { encrypt, decrypt, encryptBuffer, decryptBuffer, hashIdentifier, generateToken, sha256 } from "../../utils/kycCrypto.js";
 import { getKycProvider, kycConfig } from "./index.js";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -320,13 +321,18 @@ export const submitSelfie = async (user, file) => {
   const provider = getKycProvider();
   const result = await provider.matchSelfieToNin(nin, jpeg.toString("base64"));
 
-  const dir = path.join(PRIVATE_KYC_DIR, String(driver._id));
-  await fs.mkdir(dir, { recursive: true });
-  const filePath = path.join(dir, `selfie-${Date.now()}.jpg`);
-  await fs.writeFile(filePath, jpeg);
+  // Encrypted, in the database: the server's disk is wiped on every deploy.
+  const stored = await KycFile.create({
+    driverId: driver._id,
+    kind: "selfie",
+    contentType: "image/jpeg",
+    size: jpeg.length,
+    ...encryptBuffer(jpeg),
+  });
 
   k.face.attempts += 1;
-  k.face.selfiePath = path.relative(PRIVATE_KYC_DIR, filePath);
+  k.face.selfieFileId = stored._id;
+  k.face.selfiePath = undefined;
   k.face.livenessScore = result.livenessScore;
   k.face.matchScore = result.matchScore;
   k.face.providerRef = result.providerRef;
@@ -702,18 +708,25 @@ export const getReviewDetail = async (driverId) => {
   };
 };
 
+/** The rider's latest selfie as { buffer, contentType }. */
 export const getSelfieFile = async (driverId) => {
-  const driver = await Driver.findById(driverId).select("+kyc.face.selfiePath");
-  const rel = driver?.kyc?.face?.selfiePath;
+  const driver = await Driver.findById(driverId).select("+kyc.face.selfieFileId +kyc.face.selfiePath");
+  const face = driver?.kyc?.face;
+  if (face?.selfieFileId) {
+    const file = await KycFile.findById(face.selfieFileId);
+    if (!file) throw new KycError("Selfie file is missing from storage", 404);
+    return { buffer: decryptBuffer(file), contentType: file.contentType || "image/jpeg" };
+  }
+  // Older selfies were saved on the server's disk.
+  const rel = face?.selfiePath;
   if (!rel) throw new KycError("No selfie on file", 404);
   const full = path.resolve(PRIVATE_KYC_DIR, rel);
   if (!full.startsWith(path.resolve(PRIVATE_KYC_DIR) + path.sep)) throw new KycError("Invalid path", 400);
   try {
-    await fs.access(full);
+    return { buffer: await fs.readFile(full), contentType: "image/jpeg" };
   } catch {
-    throw new KycError("Selfie file is missing from storage", 404);
+    throw new KycError("Selfie file is missing from storage. Ask the rider to take a new selfie.", 404);
   }
-  return full;
 };
 
 /** Admin settles a check that went to manual_review (or overrides one). */

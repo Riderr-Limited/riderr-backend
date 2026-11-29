@@ -210,5 +210,5 @@ Guarantor OTPs use the existing Twilio Verify settings (`TWILIO_*`). Without Twi
 ## 6. Data protection (NDPA)
 
 - NINs are encrypted with AES-256-GCM. A separate keyed hash is used only to detect duplicate NINs.
-- Selfies are re-encoded, which strips location data, and stored in `private_uploads/kyc/`. They are **not** in the public `/uploads` folder. Only admins can fetch them, through the API.
+- Selfies are re-encoded, which strips location data, then encrypted (AES-256-GCM with `KYC_ENCRYPTION_KEY`) and stored in the database (`kycfiles` collection), so they survive redeploys. They are **not** in the public `/uploads` folder. Only admins can fetch them, through the API.
 - When the rider and the guarantors consent, the time and IP address are recorded.

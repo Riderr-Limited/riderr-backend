@@ -34,7 +34,8 @@ const KycSchema = new mongoose.Schema(
 
     face: {
       status: { type: String, enum: CHECK_STATUSES, default: "not_started" },
-      selfiePath: { type: String, select: false }, // private storage, never served statically
+      selfieFileId: { type: mongoose.Schema.Types.ObjectId, ref: "KycFile", select: false }, // encrypted, in the database
+      selfiePath: { type: String, select: false }, // legacy: older selfies saved on the server's disk
       livenessScore: Number,
       matchScore: Number,
       providerRef: String,
@@ -700,6 +701,16 @@ DriverSchema.statics.getOnlineCount = async function(companyId = null) {
   
   return this.countDocuments(query);
 };
+
+// A deleted rider's KYC selfies go with them.
+DriverSchema.post("findOneAndDelete", async function (doc) {
+  if (!doc || !mongoose.models.KycFile) return;
+  try {
+    await mongoose.models.KycFile.deleteMany({ driverId: doc._id }).session(this.getOptions().session || null);
+  } catch (e) {
+    console.error("KYC file cleanup failed:", e.message);
+  }
+});
 
 const Driver = mongoose.model("Driver", DriverSchema);
 export default Driver;

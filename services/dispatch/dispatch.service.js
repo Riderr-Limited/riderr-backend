@@ -126,7 +126,7 @@ export const getDriverHistory = async (driverIds) => {
           completed: { $sum: { $cond: [{ $in: ["$status", ["delivered", "completed"]] }, 1, 0] } },
           failed: { $sum: { $cond: [{ $eq: ["$status", "failed"] }, 1, 0] } },
           driverCancelled: {
-            $sum: { $cond: [{ $and: [{ $eq: ["$status", "cancelled"] }, { $eq: ["$cancelledBy.role", "driver"] }] }, 1, 0] }
+            $sum: { $cond: [{ $and: [{ $eq: ["$status", "cancelled"] }, { $eq: ["$cancelledBy.role", "driver"] }, { $eq: [{ $size: { $ifNull: ["$driverCancellations", []] } }, 0] }] }, 1, 0] }
           }
         }
       }
@@ -142,7 +142,7 @@ export const getDriverHistory = async (driverIds) => {
           failed: { $sum: 0 },
           driverCancelled: {
             $sum: {
-              $cond: [{ $and: [{ $eq: ["$status", "cancelled"] }, { $eq: ["$cancellation.cancelledBy", "driver"] }] }, 1, 0]
+              $cond: [{ $and: [{ $eq: ["$status", "cancelled"] }, { $eq: ["$cancellation.cancelledBy", "driver"] }, { $eq: [{ $size: { $ifNull: ["$driverCancellations", []] } }, 0] }] }, 1, 0]
             }
           }
         }
@@ -150,16 +150,19 @@ export const getDriverHistory = async (driverIds) => {
     ]),
   ]);
 
-  // Rides a rider accepted and then cancelled (the ride itself went to someone else).
-  const rideCancels = await Ride.aggregate([
+  // Jobs a rider accepted and then cancelled (counted once each, whether the
+  // job then went to someone else or was cancelled). Jobs that record these
+  // are skipped by the status-based count above, so nothing counts twice.
+  const cancelsPipeline = [
     { $match: { "driverCancellations.driverId": { $in: ids }, createdAt: { $gte: since } } },
     { $unwind: "$driverCancellations" },
     { $match: { "driverCancellations.driverId": { $in: ids } } },
     { $group: { _id: "$driverCancellations.driverId", driverCancelled: { $sum: 1 } } }
-  ]);
+  ];
+  const [rideCancels, deliveryCancels] = await Promise.all([Ride.aggregate(cancelsPipeline), Delivery.aggregate(cancelsPipeline)]);
 
   const merged = new Map();
-  for (const row of [...deliveries, ...rides, ...rideCancels]) {
+  for (const row of [...deliveries, ...rides, ...rideCancels, ...deliveryCancels]) {
     const key = String(row._id);
     const cur = merged.get(key) || { ratingSum: 0, ratingCount: 0, completed: 0, failed: 0, driverCancelled: 0 };
     for (const f of Object.keys(cur)) cur[f] += row[f] || 0;
@@ -510,6 +513,13 @@ const expireUnpaidRides = async (io) => {
     io?.to(`user_${ride.customerId}`).emit("ride:cancelled", { rideId: ride._id, reason: "payment_timeout" });
   }
   return expired;
+};
+
+/** Put a delivery back out to riders after the assigned rider cancels. */
+export const redispatchDelivery = async (deliveryId, io) => {
+  const delivery = await Delivery.findById(deliveryId);
+  if (!delivery) return null;
+  return start(KINDS.delivery, delivery, io);
 };
 
 /** Put a ride back out to riders after the assigned rider cancels. */

@@ -4,6 +4,7 @@ import { getFileUrl, deleteFile } from "../middlewares/upload.middleware.js";
 import { workBlock } from "../services/payments/commission.service.js";
 import User from "../models/user.models.js";
 import Delivery from "../models/delivery.models.js";
+import Payment from "../models/payments.models.js";
 import Company from "../models/company.models.js";
 import mongoose from "mongoose";
 import { validationResult } from "express-validator";
@@ -1099,7 +1100,7 @@ export const getDeliveryRequests = async (req, res) => {
     // Find available deliveries
     const deliveries = await Delivery.find({
       status: "created",
-      driverId: { $exists: false },
+      driverId: null, // matches missing too (re-dispatched deliveries)
       ...visibleToDriverFilter(driver._id),
     })
       .populate("customerId", "name rating")
@@ -1311,6 +1312,13 @@ export const acceptDelivery = async (req, res) => {
     await saveDriverDetailsToDelivery(delivery._id, driver);
 
     await Promise.all([delivery.save({ session }), driver.save({ session })]);
+    // Link the delivery's payment to this rider (it may still name a rider
+    // who accepted and then cancelled).
+    await Payment.updateMany(
+      { deliveryId: delivery._id, status: { $in: ["pending", "successful"] }, "metadata.payoutStatus": { $nin: ["processing", "paid"] } },
+      { $set: { driverId: driver._id, companyId: driver.companyId?._id || driver.companyId || null } },
+      { session }
+    );
 
     // Notify customer
     const customer = await User.findById(delivery.customerId);
@@ -3061,7 +3069,7 @@ export const getNearbyDeliveryRequests = async (req, res) => {
     // Find available deliveries that don't have a driver yet
     const deliveries = await Delivery.find({
       status: "created",
-      driverId: { $exists: false },
+      driverId: null, // matches missing too (re-dispatched deliveries)
       ...visibleToDriverFilter(driver._id),
     })
       .populate("customerId", "name phone avatarUrl rating")

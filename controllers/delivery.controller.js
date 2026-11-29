@@ -9,7 +9,7 @@ import { sendNotification, NotificationTemplates } from "../utils/notification.j
 import crypto from "crypto";
 import { smartReverseGeocode } from "../utils/geocoding.js";
 import Payment from '../models/payments.models.js'
-import { startDispatch, dispatchConfig, visibleToDriverFilter, isOfferedTo, onDriverRejected } from "../services/dispatch/dispatch.service.js";
+import { startDispatch, dispatchConfig, visibleToDriverFilter, isOfferedTo, onDriverRejected, redispatchDelivery } from "../services/dispatch/dispatch.service.js";
 import { splitAmount } from "../services/payments/payout.service.js";
 import { recordCashCommission, recordCashDelivery } from "../services/payments/commission.service.js";
 import { workBlock } from "../services/payments/commission.service.js";
@@ -370,7 +370,7 @@ export const getNearbyDeliveryRequests = async (req, res) => {
     //  STEP 1: Get all available deliveries with basic filters
     const deliveries = await Delivery.find({
       status: "created",
-      driverId: { $exists: false },
+      driverId: null, // matches missing too (re-dispatched deliveries)
       ...visibleToDriverFilter(driver._id),
     })
       .populate("customerId", "name phone avatarUrl rating")
@@ -732,6 +732,11 @@ export const acceptDelivery = async (req, res) => {
               paymentStatus: 'to_be_collected',
             },
           });
+          await payment.save({ session });
+        } else if (payment.status !== 'successful') {
+          // Left from a rider who accepted and then cancelled.
+          payment.driverId = driver._id;
+          payment.companyId = driver.companyId?._id || driver.companyId || null;
           await payment.save({ session });
         }
       } catch (error) {
@@ -3650,6 +3655,140 @@ export const deleteDelivery = async (req, res) => {
   }
 };
 
+/**
+ * The assigned rider cancels before pickup. Like rides (DISPATCH.md), the
+ * delivery goes back out to other riders, skipping this one. After
+ * DELIVERY_MAX_REDISPATCHES rider cancellations (default 3) it is cancelled
+ * and the customer is refunded in full. Once the item is picked up the rider
+ * can't cancel: they finish the delivery or ask for a rescue.
+ */
+const riderCancelDelivery = async (req, res, delivery, reason) => {
+  const user = req.user;
+  const io = req.app.get('io');
+  const driver = await Driver.findOne({ userId: user._id });
+
+  if (delivery.status === 'picked_up') {
+    return res.status(400).json({
+      success: false,
+      code: 'ITEM_PICKED_UP',
+      message: "You already have the item, so this delivery can't be cancelled. Complete it, or request a rescue if you can't continue.",
+    });
+  }
+  if (delivery.status !== 'assigned') {
+    return res.status(400).json({ success: false, message: `Delivery cannot be cancelled from status: ${delivery.status}` });
+  }
+
+  const maxRedispatch = Number(process.env.DELIVERY_MAX_REDISPATCHES ?? 3);
+  const canRedispatch = (delivery.redispatchCount || 0) < maxRedispatch;
+  const now = new Date();
+  const cancellation = { driverId: driver._id, reason, at: now };
+
+  const update = canRedispatch
+    ? {
+        $set: {
+          status: 'created',
+          companyId: null,
+          assignedAt: null,
+          estimatedPickupTime: null,
+          'dispatch.startedAt': null,
+          'dispatch.wave': 0,
+          'dispatch.nextWaveAt': null,
+          'dispatch.openToAll': false,
+          'dispatch.notifiedDriverIds': [],
+        },
+        $unset: { driverId: 1, driverDetails: 1, companyDetails: 1 },
+        $inc: { redispatchCount: 1 },
+        $push: {
+          driverCancellations: cancellation,
+          rejectedByDrivers: { driverId: driver._id, rejectedAt: now, reason: `Cancelled after accepting: ${reason}` },
+        },
+      }
+    : {
+        $set: {
+          status: 'cancelled',
+          cancelledAt: now,
+          cancelledBy: { userId: user._id, role: 'driver', reason },
+        },
+        $push: { driverCancellations: cancellation },
+      };
+
+  // Atomic, in case the customer cancels or the rider picks up at the same time.
+  const released = await Delivery.findOneAndUpdate(
+    { _id: delivery._id, driverId: driver._id, status: 'assigned' },
+    update,
+    { new: true }
+  );
+  if (!released) {
+    return res.status(400).json({ success: false, message: 'This delivery can no longer be cancelled' });
+  }
+
+  await Driver.updateOne(
+    { _id: driver._id, currentDeliveryId: delivery._id },
+    { $set: { currentDeliveryId: null, isAvailable: true } }
+  );
+  // The payment no longer belongs to this rider.
+  await Payment.updateMany(
+    { deliveryId: delivery._id, driverId: driver._id, 'metadata.payoutStatus': { $nin: ['processing', 'paid'] } },
+    { $set: { driverId: null, companyId: null } }
+  );
+
+  const customerId = delivery.customerId?._id || delivery.customerId;
+
+  if (canRedispatch) {
+    const result = await redispatchDelivery(delivery._id, io).catch((e) => {
+      console.error('Delivery re-dispatch failed:', e.message);
+      return null;
+    });
+    await sendNotification({
+      userId: customerId,
+      type: 'delivery',
+      title: 'Finding you another rider',
+      message: "Your rider had to cancel. We're finding you another one now.",
+      data: { deliveryId: delivery._id, type: 'delivery_redispatched' },
+    }).catch(() => {});
+    io?.to(`user_${customerId}`).emit('delivery:redispatched', {
+      deliveryId: delivery._id,
+      ridersNearby: result?.candidateCount ?? 0,
+    });
+    return res.status(200).json({
+      success: true,
+      message: 'Delivery cancelled. It has been offered to other riders.',
+      data: { deliveryId: delivery._id, redispatched: true },
+    });
+  }
+
+  // Too many rider cancellations: cancel, and refund the customer in full.
+  let refund = { refundPending: false, refundAmount: 0 };
+  if (delivery.payment?.method !== 'cash') {
+    const payment = await Payment.findOne({ deliveryId: delivery._id, status: 'successful' });
+    if (payment) {
+      const pending = markRefundPending(payment, {
+        amount: payment.amount,
+        cancellationFee: 0,
+        reason: `Delivery ${delivery.referenceId} cancelled: riders kept cancelling (${reason})`,
+        requestedBy: user._id,
+      });
+      if (pending.pending) {
+        await payment.save();
+        await Delivery.updateOne({ _id: delivery._id }, { $set: { 'payment.status': 'refund_pending' } });
+        refund = { refundPending: true, refundAmount: pending.amount };
+      }
+    }
+  }
+  await sendNotification({
+    userId: customerId,
+    title: 'Delivery Cancelled',
+    message: `We couldn't keep a rider for this delivery, so it was cancelled.${refund.refundPending ? ` ${pendingRefundMessage(refund.refundAmount)}` : ''}`,
+    data: { type: 'delivery_cancelled', deliveryId: delivery._id, reason, cancelledBy: 'driver', refund },
+  }).catch(() => {});
+  io?.to(`user_${customerId}`).emit('delivery:cancelled', { deliveryId: delivery._id, reason: 'no_rider' });
+  return res.status(200).json({
+    success: true,
+    message: 'Delivery cancelled',
+    data: { deliveryId: delivery._id, redispatched: false },
+  });
+};
+
 export const cancelDeliveryWithRefund = async (req, res) => {
   const session = await mongoose.startSession();
   session.startTransaction();
@@ -3703,6 +3842,14 @@ export const cancelDeliveryWithRefund = async (req, res) => {
         success: false,
         message: 'Not authorized to cancel this delivery',
       });
+    }
+
+    // The assigned rider cancelling: the delivery goes to another rider
+    // instead of being cancelled, and the customer pays no fee.
+    if (isDriver && !isCustomer && !isAdmin) {
+      await session.abortTransaction();
+      session.endSession();
+      return riderCancelDelivery(req, res, delivery, reason);
     }
 
     // Check if delivery can be cancelled

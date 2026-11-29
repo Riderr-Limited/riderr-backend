@@ -136,6 +136,18 @@ This also fixes **delivery** payouts for individual riders: they used to fail, b
 
 "Refund" in this table means a refund request for the team to process manually (see below).
 
+### Deliveries work the same way when the rider cancels
+
+`POST /api/deliveries/:deliveryId/cancel`, called by the assigned rider:
+
+| When | What happens |
+|---|---|
+| Before pickup (`assigned`) | The delivery goes back to `created` and is **offered to other riders**, never to the rider who cancelled. The rider is freed, the customer pays no fee and gets "Finding you another rider" (`delivery:redispatched` socket event). Response: `data.redispatched: true` |
+| After `DELIVERY_MAX_REDISPATCHES` rider cancels (default 3) | The delivery is cancelled and the customer gets a **full** refund (no cancellation fee). Response: `data.redispatched: false` |
+| Item already picked up | Refused with `ITEM_PICKED_UP`: the rider completes it or requests a rescue |
+
+Each cancel counts once against that rider's reliability score. Customer and admin cancellations are unchanged (10% fee after a rider is assigned, 20% after pickup).
+
 ## Refunds are processed manually
 
 Refunds are not sent automatically. When a paid ride or delivery is cancelled, its payment is marked **refund pending**, with the amount to return and any cancellation fee kept. The customer is told their refund will be processed within `REFUND_PROCESSING_TIME` (default "3 working days").
