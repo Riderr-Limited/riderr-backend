@@ -36,6 +36,7 @@ import { recordCashCommission, recordCashDelivery } from "../services/payments/c
 import { markRefundPending } from "../services/payments/refund.service.js";
 import Ride from "../models/ride.model.js";
 import { findCompanyAdminUser } from "../utils/companyUser.js";
+import { periodRange, getRiderEarnings } from "../services/payments/earnings.service.js";
 
 /**
  * MOBILE-FIRST PAYMENT FLOW
@@ -4194,188 +4195,34 @@ export const getDriverEarningsSummary = async (req, res) => {
       });
     }
 
-    const { period = "month" } = req.query;
-
-    // Calculate date ranges
-    const now = new Date();
-    let startDate;
-
-    switch (period) {
-      case "today":
-        startDate = new Date(now.setHours(0, 0, 0, 0));
-        break;
-      case "week":
-        startDate = new Date(now.setDate(now.getDate() - 7));
-        break;
-      case "month":
-        startDate = new Date(now.setMonth(now.getMonth() - 1));
-        break;
-      case "year":
-        startDate = new Date(now.setFullYear(now.getFullYear() - 1));
-        break;
-      default:
-        startDate = new Date(now.setMonth(now.getMonth() - 1));
-    }
-
-    // Get earnings data
-    const earningsData = await Payment.aggregate([
-      {
-        $match: {
-          driverId: driver._id,
-          status: "successful",
-          paidAt: { $gte: startDate },
-        },
-      },
-      {
-        $group: {
-          _id: null,
-          totalEarnings: { $sum: "$amount" },
-          totalDeliveries: { $sum: 1 },
-          cashEarnings: {
-            $sum: {
-              $cond: [{ $eq: ["$paymentMethod", "cash"] }, "$amount", 0],
-            },
-          },
-          cashDeliveries: {
-            $sum: {
-              $cond: [{ $eq: ["$paymentMethod", "cash"] }, 1, 0],
-            },
-          },
-          onlineEarnings: {
-            $sum: {
-              $cond: [{ $ne: ["$paymentMethod", "cash"] }, "$amount", 0],
-            },
-          },
-          onlineDeliveries: {
-            $sum: {
-              $cond: [{ $ne: ["$paymentMethod", "cash"] }, 1, 0],
-            },
-          },
-          pendingCashSettlements: {
-            $sum: {
-              $cond: [
-                {
-                  $and: [
-                    { $eq: ["$paymentMethod", "cash"] },
-                    { $ne: ["$metadata.isSettledToDriver", true] },
-                  ],
-                },
-                "$amount",
-                0,
-              ],
-            },
-          },
-          pendingCashCount: {
-            $sum: {
-              $cond: [
-                {
-                  $and: [
-                    { $eq: ["$paymentMethod", "cash"] },
-                    { $ne: ["$metadata.isSettledToDriver", true] },
-                  ],
-                },
-                1,
-                0,
-              ],
-            },
-          },
-        },
-      },
-    ]);
-
-    // Get daily earnings for chart
-    const dailyEarnings = await Payment.aggregate([
-      {
-        $match: {
-          driverId: driver._id,
-          status: "successful",
-          paidAt: {
-            $gte: new Date(Date.now() - 30 * 24 * 60 * 60 * 1000), // Last 30 days
-          },
-        },
-      },
-      {
-        $group: {
-          _id: {
-            $dateToString: {
-              format: "%Y-%m-%d",
-              date: "$paidAt",
-            },
-          },
-          earnings: { $sum: "$amount" },
-          deliveries: { $sum: 1 },
-          cashEarnings: {
-            $sum: {
-              $cond: [{ $eq: ["$paymentMethod", "cash"] }, "$amount", 0],
-            },
-          },
-          onlineEarnings: {
-            $sum: {
-              $cond: [{ $ne: ["$paymentMethod", "cash"] }, "$amount", 0],
-            },
-          },
-        },
-      },
-      { $sort: { _id: 1 } },
-    ]);
-
-    // Get top earning days
-    const topEarningDays = await Payment.aggregate([
-      {
-        $match: {
-          driverId: driver._id,
-          status: "successful",
-          paidAt: { $gte: startDate },
-        },
-      },
-      {
-        $group: {
-          _id: {
-            $dateToString: {
-              format: "%Y-%m-%d",
-              date: "$paidAt",
-            },
-          },
-          earnings: { $sum: "$amount" },
-          deliveries: { $sum: 1 },
-        },
-      },
-      { $sort: { earnings: -1 } },
-      { $limit: 5 },
-    ]);
-
-    const result = earningsData[0] || {
-      totalEarnings: 0,
-      totalDeliveries: 0,
-      cashEarnings: 0,
-      cashDeliveries: 0,
-      onlineEarnings: 0,
-      onlineDeliveries: 0,
-      pendingCashSettlements: 0,
-      pendingCashCount: 0,
-    };
+    // Same numbers as GET /api/driver/earnings: real payments, deliveries and
+    // rides, net of commission (services/payments/earnings.service.js).
+    const range = periodRange({ period: req.query.period || "month", startDate: req.query.startDate, endDate: req.query.endDate });
+    const e = await getRiderEarnings(driver, range);
+    const topEarningDays = [...e.daily]
+      .sort((x, y) => y.earnings - x.earnings)
+      .slice(0, 5)
+      .map((d) => ({ _id: d.date, earnings: d.earnings, deliveries: d.jobs }));
 
     res.status(200).json({
       success: true,
       message: "Earnings summary retrieved successfully",
       data: {
+        ...e,
+        // Older app versions read these.
         summary: {
-          ...result,
-          averageEarningsPerDelivery:
-            result.totalDeliveries > 0
-              ? result.totalEarnings / result.totalDeliveries
-              : 0,
-          settlementRate:
-            result.cashDeliveries > 0
-              ? ((result.cashDeliveries - result.pendingCashCount) /
-                  result.cashDeliveries) *
-                100
-              : 100,
+          totalEarnings: e.netEarnings,
+          totalDeliveries: e.jobs.total,
+          cashEarnings: e.cash.collected,
+          cashDeliveries: e.cash.jobs,
+          onlineEarnings: e.inApp.earned,
+          onlineDeliveries: e.inApp.jobs,
+          commissionOwed: e.commissionOwedNow,
+          averageEarningsPerDelivery: e.jobs.total ? Math.round((e.netEarnings / e.jobs.total) * 100) / 100 : 0,
         },
-        dailyEarnings,
+        dailyEarnings: e.daily.map((d) => ({ _id: d.date, earnings: d.earnings, deliveries: d.jobs, cashEarnings: d.cash, onlineEarnings: d.inApp })),
         topEarningDays,
-        period,
-        currency: "NGN",
+        period: range.period,
         driverInfo: {
           name: driverUser.name,
           phone: driverUser.phone,

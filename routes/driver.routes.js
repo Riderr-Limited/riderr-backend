@@ -14,6 +14,7 @@ import {
   updateDriverAvailability,
   getCurrentDelivery,
   getDriverEarnings,
+  getDriverEarningsHistory,
   getDriverStats,
   getDriverDeliveries,
   getDeliveryRequests,
@@ -167,6 +168,14 @@ router.post('/deliveries/reject/:deliveryId', rejectDelivery);
  *       200:
  *         description: Earnings data
  */
+/**
+ * @swagger
+ * /driver/earnings/history:
+ *   get:
+ *     tags: [Driver]
+ *     summary: "Each job with fare, commission, earnings and payout status. Query: page, limit, type=delivery|ride, method=cash|app, period or startDate+endDate"
+ */
+router.get('/earnings/history', getDriverEarningsHistory);
 router.get('/earnings', getDriverEarnings);
 router.get('/stats', getDriverStats);
 router.put('/settings', updateDriverSettings);

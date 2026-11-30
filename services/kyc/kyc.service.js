@@ -338,14 +338,19 @@ export const submitSelfie = async (user, file) => {
   k.face.providerRef = result.providerRef;
 
   let message;
-  if (!result.live) {
+  // live: true = passed, false = failed, null = the provider didn't check it.
+  if (result.live === false) {
     k.face.status = "failed";
     k.face.failureReason = "Liveness check failed. Take a live selfie, not a photo of a photo or screen.";
     message = k.face.failureReason;
-  } else if (result.match && (result.matchScore ?? 0) >= faceMatchThreshold) {
+  } else if (result.match && (result.matchScore ?? 0) >= faceMatchThreshold && result.live === true) {
     k.face.status = "passed";
     k.face.failureReason = undefined;
     k.face.verifiedAt = new Date();
+  } else if (result.match && (result.matchScore ?? 0) >= faceMatchThreshold) {
+    // Matches the NIN photo, but liveness wasn't checked automatically.
+    k.face.status = "manual_review";
+    k.face.failureReason = "Your selfie matches your NIN photo. A reviewer will confirm it's a live photo.";
   } else if (result.matchScore == null || result.matchScore >= faceMatchThreshold - 0.2) {
     k.face.status = "manual_review";
     k.face.failureReason = "Face match was unclear. A reviewer will check it.";

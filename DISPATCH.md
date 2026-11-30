@@ -218,3 +218,15 @@ Delivery settlement now records the customer's confirmation first, and only then
 
 - The Flutterwave webhook **accepted any request when `FLW_SECRET_HASH` was missing**, so anyone could mark a payment as paid. In production it now rejects all webhooks if the hash isn't set.
 - `initiateTransfer` logged the first 10 characters of `FLW_SECRET_KEY` on every payout. Removed.
+
+## Rider earnings
+
+Worked out from the payments (the real money), for deliveries **and** rides, after Riderr's commission. Refunded jobs and commission payments are not counted.
+
+| Endpoint | What it gives |
+|---|---|
+| `GET /api/driver/earnings?period=today\|week\|month\|year\|all` (or `startDate`+`endDate`) | Totals: `fares`, `commission`, `netEarnings`, job counts; `inApp` (`paidToBank`, `commissionDeductedFromPayouts`, `beingSent`, `failed`, `awaitingCustomerConfirmation`); `cash` (`collected`, `commissionCharged`); `commissionOwedNow`; masked `bankAccount`; `daily` breakdown; `paidTo` (`rider` for solo riders, `company` for company riders) |
+| `GET /api/driver/earnings/history?page&limit&type=delivery\|ride&method=cash\|app` | One line per job: fare, commission, earnings, and the payout (status, amount sent, commission deducted, date, reference, or what to do if it failed) |
+| `GET /api/payments/driver-earnings`, `GET /api/driver/stats` | Same numbers, in their older formats |
+
+The older fields (`summary.totalEarnings`, `dailyEarnings`) are still returned. `totalEarnings` now means the rider's share after commission, not the full fare.

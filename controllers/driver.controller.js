@@ -1,6 +1,7 @@
 import Driver from "../models/riders.models.js";
 import { recordCashDelivery } from "../services/payments/commission.service.js";
 import { getFileUrl, deleteFile } from "../middlewares/upload.middleware.js";
+import { periodRange, getRiderEarnings, getRiderEarningsHistory } from "../services/payments/earnings.service.js";
 import { workBlock } from "../services/payments/commission.service.js";
 import User from "../models/user.models.js";
 import Delivery from "../models/delivery.models.js";
@@ -777,95 +778,27 @@ export const getDriverEarnings = async (req, res) => {
       });
     }
 
-    const { period = "week", startDate, endDate } = req.query;
-
-    let matchStage = { driverId: driver._id, status: "delivered" };
-
-    // Apply date filter
-    if (startDate && endDate) {
-      matchStage.deliveredAt = {
-        $gte: new Date(startDate),
-        $lte: new Date(endDate),
-      };
-    } else {
-      // Default to period filter
-      const date = new Date();
-      switch (period) {
-        case "today":
-          date.setHours(0, 0, 0, 0);
-          matchStage.deliveredAt = { $gte: date };
-          break;
-        case "week":
-          date.setDate(date.getDate() - 7);
-          matchStage.deliveredAt = { $gte: date };
-          break;
-        case "month":
-          date.setMonth(date.getMonth() - 1);
-          matchStage.deliveredAt = { $gte: date };
-          break;
-        case "year":
-          date.setFullYear(date.getFullYear() - 1);
-          matchStage.deliveredAt = { $gte: date };
-          break;
-      }
-    }
-
-    const earnings = await Delivery.aggregate([
-      { $match: matchStage },
-      {
-        $group: {
-          _id: null,
-          totalEarnings: {
-            $sum: {
-              $add: ["$fare.totalFare", { $ifNull: ["$tip.amount", 0] }],
-            },
-          },
-          totalDeliveries: { $sum: 1 },
-          totalTips: { $sum: { $ifNull: ["$tip.amount", 0] } },
-          averageRating: { $avg: "$rating" },
-        },
-      },
+    // Real money: worked out from payments, for deliveries and rides, net of
+    // Riderr's commission (services/payments/earnings.service.js).
+    const range = periodRange({ period: req.query.period || "week", startDate: req.query.startDate, endDate: req.query.endDate });
+    const e = await getRiderEarnings(driver, range);
+    const averageRating = await Delivery.aggregate([
+      { $match: { driverId: driver._id, rating: { $gte: 1 } } },
+      { $group: { _id: null, avg: { $avg: "$rating" } } },
     ]);
-
-    // Get daily earnings for chart
-    const dailyEarnings = await Delivery.aggregate([
-      {
-        $match: {
-          driverId: driver._id,
-          status: "delivered",
-          deliveredAt: {
-            $gte: new Date(Date.now() - 30 * 24 * 60 * 60 * 1000),
-          },
-        },
-      },
-      {
-        $group: {
-          _id: { $dateToString: { format: "%Y-%m-%d", date: "$deliveredAt" } },
-          earnings: {
-            $sum: {
-              $add: ["$fare.totalFare", { $ifNull: ["$tip.amount", 0] }],
-            },
-          },
-          deliveries: { $sum: 1 },
-        },
-      },
-      { $sort: { _id: 1 } },
-    ]);
-
-    const result = earnings[0] || {
-      totalEarnings: 0,
-      totalDeliveries: 0,
-      totalTips: 0,
-      averageRating: 0,
-    };
-
-    res.status(200).json({
+    return res.status(200).json({
       success: true,
       data: {
-        summary: result,
-        dailyEarnings,
-        period,
-        currency: "NGN",
+        ...e,
+        // Older app versions read these.
+        summary: {
+          totalEarnings: e.netEarnings,
+          totalDeliveries: e.jobs.total,
+          totalTips: 0,
+          averageRating: averageRating[0]?.avg ? Math.round(averageRating[0].avg * 10) / 10 : 0,
+        },
+        dailyEarnings: e.daily.map((d) => ({ _id: d.date, earnings: d.earnings, deliveries: d.jobs })),
+        period: range.period,
       },
     });
   } catch (error) {
@@ -874,6 +807,24 @@ export const getDriverEarnings = async (req, res) => {
       success: false,
       message: "Failed to get earnings",
     });
+  }
+};
+
+/**
+ * @desc    The rider's jobs with what they earned and the payout for each
+ * @route   GET /api/driver/earnings/history?page&limit&type=delivery|ride&method=cash|app&period|startDate&endDate
+ * @access  Private (Driver)
+ */
+export const getDriverEarningsHistory = async (req, res) => {
+  try {
+    const driver = await Driver.findOne({ userId: req.user._id });
+    if (!driver) return res.status(404).json({ success: false, message: "Driver profile not found" });
+    const range = req.query.period || req.query.startDate ? periodRange(req.query) : {};
+    const data = await getRiderEarningsHistory(driver, { ...req.query, ...range });
+    res.status(200).json({ success: true, data });
+  } catch (error) {
+    console.error(" Get earnings history error:", error);
+    res.status(500).json({ success: false, message: "Failed to get earnings history" });
   }
 };
 
@@ -894,129 +845,27 @@ export const getDriverStats = async (req, res) => {
       });
     }
 
-    // Calculate various stats
-    const today = new Date();
-    today.setHours(0, 0, 0, 0);
-
-    const weekAgo = new Date();
-    weekAgo.setDate(weekAgo.getDate() - 7);
-
-    const monthAgo = new Date();
-    monthAgo.setMonth(monthAgo.getMonth() - 1);
-
-    const [
-      todayStats,
-      weekStats,
-      monthStats,
-      allTimeStats,
-      ratingDistribution,
-    ] = await Promise.all([
-      // Today's stats
+    // Earnings: real payments, deliveries and rides, net of commission.
+    const stat = (e) => ({ earnings: e.netEarnings, deliveries: e.jobs.total, jobs: e.jobs, fares: e.fares, commission: e.commission });
+    const [today, week, month, all, ratingDistribution, ratingAvg] = await Promise.all([
+      getRiderEarnings(driver, periodRange({ period: "today" })),
+      getRiderEarnings(driver, periodRange({ period: "week" })),
+      getRiderEarnings(driver, periodRange({ period: "month" })),
+      getRiderEarnings(driver, periodRange({ period: "all" })),
       Delivery.aggregate([
-        {
-          $match: {
-            driverId: driver._id,
-            status: "delivered",
-            deliveredAt: { $gte: today },
-          },
-        },
-        {
-          $group: {
-            _id: null,
-            earnings: {
-              $sum: {
-                $add: ["$fare.totalFare", { $ifNull: ["$tip.amount", 0] }],
-              },
-            },
-            deliveries: { $sum: 1 },
-          },
-        },
-      ]),
-
-      // Week's stats
-      Delivery.aggregate([
-        {
-          $match: {
-            driverId: driver._id,
-            status: "delivered",
-            deliveredAt: { $gte: weekAgo },
-          },
-        },
-        {
-          $group: {
-            _id: null,
-            earnings: {
-              $sum: {
-                $add: ["$fare.totalFare", { $ifNull: ["$tip.amount", 0] }],
-              },
-            },
-            deliveries: { $sum: 1 },
-          },
-        },
-      ]),
-
-      // Month's stats
-      Delivery.aggregate([
-        {
-          $match: {
-            driverId: driver._id,
-            status: "delivered",
-            deliveredAt: { $gte: monthAgo },
-          },
-        },
-        {
-          $group: {
-            _id: null,
-            earnings: {
-              $sum: {
-                $add: ["$fare.totalFare", { $ifNull: ["$tip.amount", 0] }],
-              },
-            },
-            deliveries: { $sum: 1 },
-          },
-        },
-      ]),
-
-      // All time stats
-      Delivery.aggregate([
-        {
-          $match: {
-            driverId: driver._id,
-            status: "delivered",
-          },
-        },
-        {
-          $group: {
-            _id: null,
-            earnings: {
-              $sum: {
-                $add: ["$fare.totalFare", { $ifNull: ["$tip.amount", 0] }],
-              },
-            },
-            deliveries: { $sum: 1 },
-            averageRating: { $avg: "$rating" },
-          },
-        },
-      ]),
-
-      // Rating distribution
-      Delivery.aggregate([
-        {
-          $match: {
-            driverId: driver._id,
-            status: "delivered",
-            rating: { $exists: true },
-          },
-        },
-        {
-          $group: {
-            _id: "$rating",
-            count: { $sum: 1 },
-          },
-        },
+        { $match: { driverId: driver._id, rating: { $gte: 1 } } },
+        { $group: { _id: "$rating", count: { $sum: 1 } } },
         { $sort: { _id: 1 } },
       ]),
+      Delivery.aggregate([
+        { $match: { driverId: driver._id, rating: { $gte: 1 } } },
+        { $group: { _id: null, avg: { $avg: "$rating" } } },
+      ]),
     ]);
+    const todayStats = [stat(today)];
+    const weekStats = [stat(week)];
+    const monthStats = [stat(month)];
+    const allTimeStats = [{ ...stat(all), averageRating: ratingAvg[0]?.avg ? Math.round(ratingAvg[0].avg * 10) / 10 : 0, commissionOwedNow: all.commissionOwedNow }];
 
     // Calculate acceptance rate
     const acceptanceRate = driver.totalRequests
