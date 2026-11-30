@@ -31,6 +31,10 @@ import { getMyBankAccount, setMyBankAccount } from '../controllers/payout.contro
 import { getMyCommission, payMyCommission } from '../controllers/finance.controller.js';
 import upload, { handleUploadError } from '../middlewares/upload.middleware.js';
 import { validateObjectIds } from "../middlewares/validateObjectIds.js";
+import {
+  getRiderDashboard, updateGoals, getRiderHotspots, getWorkSchedule, updateWorkSchedule, updateWorkZones,
+  pauseWork, resumeWork, getRiderIncentives, getRiderRewards, withdrawRiderRewards, getRiderReferral, getRiderPerformance,
+} from "../controllers/riderPrograms.controller.js";
 
 const router = express.Router();
 validateObjectIds(router);
@@ -185,5 +189,76 @@ router.get('/bank-account', getMyBankAccount);
 router.put('/bank-account', setMyBankAccount);
 router.get('/commission', getMyCommission);
 router.post('/commission/pay', payMyCommission);
+
+// ---------------------------------------------------------------------------
+// Rider programmes (RIDER_FEATURES_API.md)
+// ---------------------------------------------------------------------------
+/**
+ * @swagger
+ * /driver/dashboard:
+ *   get:
+ *     tags: [Driver]
+ *     summary: "Earnings dashboard: today/week/month, per job and per active hour, bonuses, goals, pending and withdrawable"
+ * /driver/goals:
+ *   put:
+ *     tags: [Driver]
+ *     summary: "Set earnings goals. Body { daily, weekly } in NGN (0 removes)"
+ * /driver/hotspots:
+ *   get:
+ *     tags: [Driver]
+ *     summary: "Demand map near the rider. Query lat, lng (default current location), radiusKm (1-25, default 10)"
+ * /driver/schedule:
+ *   get:
+ *     tags: [Driver]
+ *     summary: "Work schedule, zones, pause status, goals"
+ *   put:
+ *     tags: [Driver]
+ *     summary: "Body { schedule: [{ day, start, end }], shiftReminders, autoOfflineAtShiftEnd }"
+ * /driver/zones:
+ *   put:
+ *     tags: [Driver]
+ *     summary: "Body { preferredZones: [{ name, lat, lng, radiusKm }], onlyPreferredZones }"
+ * /driver/pause:
+ *   post:
+ *     tags: [Driver]
+ *     summary: "Stop new offers for a while. Body { minutes (5-480), reason? }"
+ * /driver/resume:
+ *   post:
+ *     tags: [Driver]
+ *     summary: "End a pause"
+ * /driver/incentives:
+ *   get:
+ *     tags: [Driver]
+ *     summary: "Active and upcoming challenges, peak pay and referral programmes with the rider's progress"
+ * /driver/rewards:
+ *   get:
+ *     tags: [Driver]
+ *     summary: "Bonuses earned, balance, withdrawable amount and recent withdrawals. Query page, limit, status"
+ * /driver/rewards/withdraw:
+ *   post:
+ *     tags: [Driver]
+ *     summary: "Send the bonus balance to the rider's bank account (individual riders)"
+ * /driver/referral:
+ *   get:
+ *     tags: [Driver]
+ *     summary: "The rider's referral code and referral earnings (individual riders)"
+ * /driver/performance:
+ *   get:
+ *     tags: [Driver]
+ *     summary: "Ratings, acceptance, completion, on-time and cancellation rates, history. Query period or startDate+endDate"
+ */
+router.get('/dashboard', getRiderDashboard);
+router.put('/goals', updateGoals);
+router.get('/hotspots', getRiderHotspots);
+router.get('/schedule', getWorkSchedule);
+router.put('/schedule', updateWorkSchedule);
+router.put('/zones', updateWorkZones);
+router.post('/pause', pauseWork);
+router.post('/resume', resumeWork);
+router.get('/incentives', getRiderIncentives);
+router.get('/rewards', getRiderRewards);
+router.post('/rewards/withdraw', withdrawRiderRewards);
+router.get('/referral', getRiderReferral);
+router.get('/performance', getRiderPerformance);
 
 export default router;

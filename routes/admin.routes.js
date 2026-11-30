@@ -69,6 +69,10 @@ import {
   retryPayout,
 } from "../controllers/finance.controller.js";
 import { validateObjectIds } from "../middlewares/validateObjectIds.js";
+import {
+  adminCreateIncentive, adminListIncentives, adminGetIncentive, adminUpdateIncentive, adminEvaluateIncentives,
+  adminListRewards, adminCancelReward, adminListRiderWithdrawals,
+} from "../controllers/riderPrograms.controller.js";
 
 const router = express.Router();
 validateObjectIds(router);
@@ -273,5 +277,15 @@ router.post("/notifications/bulk", sendBulkNotification);
  *         description: Exported data
  */
 router.get("/export/:dataType", exportData);
+
+// Rider incentives: challenges, peak pay, referrals (RIDER_FEATURES_API.md)
+router.post("/incentives", adminCreateIncentive);
+router.get("/incentives", adminListIncentives);
+router.post("/incentives/evaluate", adminEvaluateIncentives);
+router.get("/incentives/:id", adminGetIncentive);
+router.patch("/incentives/:id", adminUpdateIncentive);
+router.get("/rider-rewards", adminListRewards);
+router.post("/rider-rewards/:id/cancel", adminCancelReward);
+router.get("/rider-withdrawals", adminListRiderWithdrawals);
 
 export default router;

@@ -21,6 +21,7 @@ import { sendNotification, NotificationTemplates } from "../../utils/notificatio
 import { refundRide } from "../payments/ridePayment.service.js";
 import { pendingRefundMessage } from "../payments/refund.service.js";
 import { underCommissionLimitFilter, payableRiderFilter } from "../payments/commission.service.js";
+import { notPausedFilter, acceptsPickup } from "../rider/schedule.service.js";
 
 const num = (v, d) => (Number.isFinite(Number(v)) && v !== "" && v != null ? Number(v) : d);
 
@@ -96,6 +97,8 @@ const eligibleDriverQuery = (vehicleType) => ({
     { $or: [{ currentTripId: { $exists: false } }, { currentTripId: null }] },
     { $or: [{ onboardingType: { $ne: "individual" } }, { "kyc.status": "approved" }] },
     payableRiderFilter(),
+    // Paused riders stay online but get no new offers.
+    notPausedFilter(),
     {
       $or: [
         { "location.coordinates": { $exists: true, $ne: [0, 0] } },
@@ -202,13 +205,15 @@ export const rankDriversForPickup = async (pickup, { excludeDriverIds = [], vehi
   const cfg = dispatchConfig();
   const exclude = new Set(excludeDriverIds.map(String));
   const drivers = await Driver.find(eligibleDriverQuery(vehicleType))
-    .select("userId location currentLocation lat lng onboardingType kyc.status vehicleType")
+    .select("userId location currentLocation lat lng onboardingType kyc.status vehicleType work.onlyPreferredZones work.preferredZones")
     .populate("userId", "_id name")
     .lean();
 
   const nearby = [];
   for (const driver of drivers) {
     if (!driver.userId || exclude.has(String(driver._id))) continue;
+    // Riders who only want jobs in their preferred zones.
+    if (!acceptsPickup(driver, pickup)) continue;
     const at = driverCoords(driver);
     if (!at) continue;
     const d = distanceKm(pickup.lat, pickup.lng, at.lat, at.lng);

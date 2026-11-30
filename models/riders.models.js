@@ -338,6 +338,41 @@ const DriverSchema = new mongoose.Schema(
       type: String
     }],
 
+    // Rider's own working preferences (services/rider/schedule.service.js).
+    // Times are Nigeria time (Africa/Lagos), "HH:mm". A shift whose end is
+    // before its start runs past midnight.
+    work: {
+      schedule: [{
+        _id: false,
+        day: { type: Number, min: 0, max: 6 }, // 0 = Sunday
+        start: String,
+        end: String
+      }],
+      shiftReminders: { type: Boolean, default: true },
+      autoOfflineAtShiftEnd: { type: Boolean, default: false },
+      lastShiftReminderAt: Date,
+      preferredZones: [{
+        _id: false,
+        name: String,
+        lat: Number,
+        lng: Number,
+        radiusKm: Number
+      }],
+      // Only offer jobs whose pickup is inside a preferred zone.
+      onlyPreferredZones: { type: Boolean, default: false },
+      // Paused riders stay online but get no new offers until this time.
+      pausedUntil: { type: Date, default: null },
+      pauseReason: String,
+      goals: {
+        daily: { type: Number, default: 0 },
+        weekly: { type: Number, default: 0 }
+      }
+    },
+
+    // Rider referral programme (services/rider/incentives.service.js).
+    referralCode: { type: String, unique: true, sparse: true, uppercase: true, trim: true },
+    referredBy: { type: mongoose.Schema.Types.ObjectId, ref: "Driver", default: null },
+
     languages: [{
       type: String,
       enum: ['english', 'yoruba', 'igbo', 'hausa', 'pidgin']
@@ -502,6 +537,11 @@ DriverSchema.pre('save', async function() {
   // Update last online timestamp
   if (this.isModified('isOnline') && this.isOnline) {
     this.lastOnlineAt = new Date();
+  }
+  // Going online or offline ends any break.
+  if (this.isModified('isOnline') && this.work?.pausedUntil) {
+    this.set('work.pausedUntil', null);
+    this.set('work.pauseReason', null);
   }
 
   // Normalize strings

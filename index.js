@@ -15,6 +15,7 @@ import adminChatSocket from "./socket/adminChatSocket.js";
 import startAutoExpireJob from "./jobs/autoExpireDeliveries.js";
 import startNotifyUnassignedPartnerDeliveriesJob from "./jobs/notifyUnassignedPartnerDeliveries.js";
 import startDispatchWavesJob from "./jobs/dispatchWaves.js";
+import startRiderProgramsJob from "./jobs/riderPrograms.js";
 
 import path from "path";
 import { fileURLToPath } from "url";
@@ -142,6 +143,7 @@ const startServer = async () => {
     startAutoExpireJob();
     startNotifyUnassignedPartnerDeliveriesJob();
     startDispatchWavesJob(() => app.get("io"));
+    startRiderProgramsJob();
 
     // Store io instance BEFORE server starts so controllers can access it
     app.set("io", io);

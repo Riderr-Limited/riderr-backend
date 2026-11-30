@@ -5,6 +5,7 @@ import bcrypt from "bcryptjs";
 import jwt from "jsonwebtoken";
 import mongoose from "mongoose";
 import { validationResult } from "express-validator";
+import { findReferrer } from "../services/rider/incentives.service.js";
 import { 
   generateOTP, 
   sendVerificationEmail, 
@@ -548,7 +549,7 @@ export const signUpCompanyDriver = async (req, res) => {
 export const signUpIndividualDriver = async (req, res) => {
   const session = await mongoose.startSession();
   try {
-    const { name, email, password, phone, vehicleType, plateNumber, vehicleColor } = req.body;
+    const { name, email, password, phone, vehicleType, plateNumber, vehicleColor, referralCode } = req.body;
 
     const errors = [];
     if (!name || String(name).trim().split(/\s+/).length < 2) errors.push("Enter your full name exactly as it appears on your NIN");
@@ -563,6 +564,16 @@ export const signUpIndividualDriver = async (req, res) => {
     if (errors.length) {
       session.endSession();
       return res.status(400).json({ success: false, message: errors[0], errors });
+    }
+
+    // Optional code from the rider who referred them.
+    let referredBy = null;
+    if (referralCode) {
+      referredBy = await findReferrer(referralCode);
+      if (!referredBy) {
+        session.endSession();
+        return res.status(400).json({ success: false, message: "That referral code isn't valid. Check it, or sign up without one.", code: "INVALID_REFERRAL_CODE" });
+      }
     }
 
     const cleanEmail = String(email).toLowerCase().trim();
@@ -613,7 +624,8 @@ export const signUpIndividualDriver = async (req, res) => {
             isVerified: false,
             isOnline: false,
             isAvailable: false,
-            kyc: { status: "not_started" }
+            kyc: { status: "not_started" },
+            referredBy
           }
         ],
         { session }
