@@ -10,12 +10,14 @@
  */
 import express from "express";
 import multer from "multer";
+import { UPLOAD_FIELDS as DOC_UPLOAD_FIELDS, MAX_BYTES as DOC_MAX_BYTES } from "../services/rider/documents.service.js";
 import rateLimit, { ipKeyGenerator } from "express-rate-limit";
 import { protect, authorize } from "../middlewares/auth.middleware.js";
 import {
   getMyKycStatus,
   submitNin,
   submitSelfie,
+  submitVehicle,
   addGuarantors,
   regenerateGuarantorLink,
   removeGuarantor,
@@ -110,6 +112,21 @@ riderKycRouter.post("/nin", limiter(10), submitNin);
  *               selfie: { type: string, format: binary }
  */
 riderKycRouter.post("/selfie", limiter(10), uploadSelfie, submitSelfie);
+
+// Step 3: vehicle documents (multipart, fields as in POST /api/driver/documents,
+// e.g. vehicle_photo, vehicle_registration) plus optional vehicle details.
+const vehicleUpload = multer({ storage: multer.memoryStorage(), limits: { fileSize: DOC_MAX_BYTES, files: 7 } })
+  .fields(DOC_UPLOAD_FIELDS.map((name) => ({ name, maxCount: 1 })));
+const uploadVehicle = (req, res, next) =>
+  vehicleUpload(req, res, (err) => {
+    if (err) {
+      const message = err.code === "LIMIT_FILE_SIZE" ? "Each file must be under 8 MB" : err.code === "LIMIT_UNEXPECTED_FILE" ? `Unknown field "${err.field}". Use: ${DOC_UPLOAD_FIELDS.join(", ")}` : err.message;
+      return res.status(400).json({ success: false, code: "INVALID_FILE", message });
+    }
+    req.files = req.files && !Array.isArray(req.files) ? Object.values(req.files).flat() : req.files || [];
+    next();
+  });
+riderKycRouter.post("/vehicle", limiter(20), uploadVehicle, submitVehicle);
 
 /**
  * @swagger

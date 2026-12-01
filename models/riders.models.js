@@ -44,9 +44,20 @@ const KycSchema = new mongoose.Schema(
       verifiedAt: Date
     },
 
+    // Step 3: vehicle. The rider uploads the vehicle documents
+    // (KYC_VEHICLE_DOCS); an admin checks them with the rest of the
+    // application. pending = uploaded, waiting for review.
+    vehicle: {
+      status: { type: String, enum: CHECK_STATUSES, default: "not_started" },
+      submittedAt: Date,
+      failureReason: String,
+      verifiedAt: Date
+    },
+
+    // Off by default (KYC_REQUIRED_GUARANTORS=0); set it to 2 to require them again.
     guarantors: {
       status: { type: String, enum: CHECK_STATUSES, default: "not_started" },
-      required: { type: Number, default: 2 },
+      required: { type: Number, default: 0 },
       confirmedCount: { type: Number, default: 0 }
     },
 

@@ -2,6 +2,7 @@ import Driver from "../models/riders.models.js";
 import { recordCashDelivery } from "../services/payments/commission.service.js";
 import { getFileUrl, deleteFile } from "../middlewares/upload.middleware.js";
 import { saveDocuments, listDocuments, verifyDocument, DOC_TYPES } from "../services/rider/documents.service.js";
+import { refreshAfterDocuments } from "../services/kyc/kyc.service.js";
 import { periodRange, getRiderEarnings, getRiderEarningsHistory } from "../services/payments/earnings.service.js";
 import { workBlock } from "../services/payments/commission.service.js";
 import User from "../models/user.models.js";
@@ -279,6 +280,8 @@ export const uploadDriverDocuments = async (req, res) => {
     const driver = await Driver.findOne({ userId: req.user._id });
     if (!driver) return res.status(404).json({ success: false, message: "Driver profile not found" });
     const data = await saveDocuments(driver, req.files || [], req.body);
+    // Vehicle documents are step 3 of an individual rider's verification.
+    await refreshAfterDocuments(driver._id);
     res.status(200).json({ success: true, message: "Documents uploaded", data });
   } catch (error) {
     if (error.statusCode) return res.status(error.statusCode).json({ success: false, message: error.message, code: error.code });
