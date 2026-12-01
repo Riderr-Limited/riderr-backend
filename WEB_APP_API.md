@@ -202,13 +202,13 @@ Riders use exactly the endpoints in [RIDERR_APP_API.md Part 1](RIDERR_APP_API.md
 
 ### 5.1 Onboarding: identity and bank
 
-- **Next step:** call `GET /kyc/status` and show the screen for `nextStep`: `submit_nin`, `submit_selfie`, `add_guarantors`, `await_review`, `add_bank_account`, `contact_support`, or `null` when done.
+- **Next step:** call `GET /kyc/status` and show the screen for `nextStep`: `submit_nin`, `submit_selfie`, `submit_vehicle`, `await_review`, `add_bank_account`, `contact_support`, or `null` when done. (`add_guarantors` only appears if guarantors are switched back on.)
 - **NIN:** `POST /kyc/nin { "nin", "consent": true }`, with a consent checkbox.
 - **Selfie:** `POST /kyc/selfie`, `multipart/form-data`, with a field named **`selfie`**.
   - Take it with the webcam (`navigator.mediaDevices.getUserMedia({ video: { facingMode: "user" } })`). Draw a frame to a `<canvas>`, then `canvas.toBlob(cb, "image/jpeg", 0.9)`.
   - Don't offer a file picker: the check needs a live photo.
   - The site must be on HTTPS for the camera to work.
-- **Guarantors:** `POST /kyc/guarantors`. Show each returned `link` with **Copy** and **Share on WhatsApp** (`https://wa.me/?text=...`) buttons. Links are shown only once.
+- **Vehicle:** `POST /kyc/vehicle`, `multipart/form-data` with `vehicle_photo` (plate visible) and `vehicle_registration`, plus optional vehicle details ([DRIVER_API.md §5.3](DRIVER_API.md#53-vehicle)). An `<input type="file" accept="image/*,application/pdf">` is fine here. Guarantors are switched off.
 - **Bank account:**
   1. Load the bank list with `GET /payments/banks`.
   2. Look up the account name with `GET /payments/verify-account?accountNumber=&bankCode=`.

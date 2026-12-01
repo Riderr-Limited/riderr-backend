@@ -103,7 +103,7 @@ Admins also get push notifications for:
 
 ## 3. Rider verification (KYC)
 
-Individual riders pass a NIN check, a selfie check and two guarantors, then wait here for an admin. Company riders never appear in this queue.
+Individual riders pass a NIN check, a selfie check and upload their vehicle documents (vehicle photo with the plate visible, and registration papers), then wait here for an admin. Guarantors are switched off. Company riders never appear in this queue.
 
 ### `GET /admin/kyc?status=pending_review&page=1&limit=20`
 
@@ -149,6 +149,11 @@ Everything needed to decide:
       "history": [{ "action": "nin_passed", "at": "...", "by": "..." }]
     },
     "selfieUrl": "/api/admin/kyc/6b0d.../selfie",
+    "vehicle": {
+      "status": "pending", "required": ["vehicle_photo", "vehicle_registration"], "missing": [],
+      "documents": [ { "type": "vehicle_photo", "url": "/api/documents/6b0e...", "verified": false } ],
+      "details": { "vehicleType": "bike", "plateNumber": "KAN123AB", "vehicleColor": "Red", "vehicleMake": "Bajaj", "vehicleModel": "Boxer", "vehicleYear": 2022 }
+    },
     "guarantors": [
       { "id": "...", "name": "Musa Ibrahim", "phone": "08031110001", "relationship": "family", "address": "...", "occupation": "Teacher", "status": "confirmed", "ninLast4": "4321", "phoneVerifiedAt": "...", "confirmedAt": "...", "failureReason": null }
     ]
@@ -160,7 +165,8 @@ Everything needed to decide:
 - **NIN:** compare `kyc.nin.providerName` (the name NIMC holds) with the rider's account name.
 - **Selfie scores:** `livenessScore` and `matchScore` run from 0 to 1.
 - **Selfie image:** `GET /admin/kyc/:driverId/selfie` needs the auth header, so it can't go straight into an `<img>`. Fetch it as a blob, then `URL.createObjectURL(blob)`.
-- **Guarantors:** check each one confirmed, and their relationship to the rider.
+- **Vehicle:** open each document (`GET /api/documents/:id` with the auth header, as a blob). Check that the plate in the photo and on the papers matches `details.plateNumber`, and that the vehicle matches the type and colour.
+- **Guarantors:** only when switched on (`KYC_REQUIRED_GUARANTORS`); the list is then included.
 - **What's never shown:** the full NIN is never sent; only the last 4 digits.
 
 ### Decisions
@@ -168,7 +174,8 @@ Everything needed to decide:
 | Endpoint | Body | Notes |
 |---|---|---|
 | `POST /admin/kyc/:driverId/checks/nin` or `/checks/face` | `{ "status": "passed" \| "failed", "note": "why" }` | Settle a check that's in `manual_review`, or overrule one. `note` is required |
-| `POST /admin/kyc/:driverId/approve` | `{ "note": "optional" }` | Works only once the NIN, face and guarantor checks have all passed. The rider is notified, adds a bank account, then can work |
+| `POST /admin/kyc/:driverId/checks/vehicle` | `{ "status": "passed" \| "failed", "note": "why" }` | `failed` sends the rider back to re-upload (they're told `note`). `passed` verifies the vehicle documents |
+| `POST /admin/kyc/:driverId/approve` | `{ "note": "optional" }` | Works only once the NIN and face checks have passed and the vehicle documents are uploaded (not rejected). Approving also marks the vehicle documents verified. The rider is notified, adds a bank account, then can work |
 | `POST /admin/kyc/:driverId/reject` | `{ "reason": "required" }` | Takes the rider offline and notifies them with the reason |
 | `POST /admin/kyc/:driverId/reopen` | `{ "note": "required" }` | Lets a rejected or locked-out rider (out of attempts) try again |
 

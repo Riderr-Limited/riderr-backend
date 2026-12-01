@@ -7,7 +7,7 @@ Every endpoint a rider uses, in the order they use them. A rider account has `ro
 | | **Individual (solo) rider** | **Company rider** |
 |---|---|---|
 | Joins by | Signing up themselves | Being added by their company (or signing up under it and being approved) |
-| Identity checks (NIN, selfie, guarantors) | **Required** | Not needed: the company vouches for them |
+| Verification (NIN, selfie, vehicle) | **Required** | Not needed: the company vouches for them |
 | Bank account | **Required**: paid to their own account | Not needed: paid to the company |
 | Bonuses, withdrawals, referrals | Yes | No |
 | Everything else in this guide | Yes | Yes |
@@ -145,7 +145,8 @@ After login, call `GET /kyc/status` ([section 4](#4-onboarding-checklist)) to de
     "checks": {
       "nin":  { "status": "passed", "last4": "8901", "attemptsLeft": 2 },
       "face": { "status": "not_started", "attemptsLeft": 3 },
-      "guarantors": { "status": "not_started", "required": 2, "confirmed": 0, "list": [] },
+      "vehicle": { "status": "not_started", "required": ["vehicle_photo", "vehicle_registration"], "missing": ["vehicle_photo", "vehicle_registration"], "documents": [], "details": { "vehicleType": "bike", "plateNumber": "KAN123AB" } },
+      "guarantors": { "status": "not_required", "required": 0, "confirmed": 0, "list": [] },
       "bankAccount": { "status": "not_started", "endpoint": "/api/driver/bank-account" }
     }
   }
@@ -156,7 +157,8 @@ After login, call `GET /kyc/status` ([section 4](#4-onboarding-checklist)) to de
 |---|---|
 | `submit_nin` | NIN entry with a consent checkbox ([5.1](#51-nin)) |
 | `submit_selfie` | Live selfie camera ([5.2](#52-selfie)) |
-| `add_guarantors` | Guarantor form ([5.3](#53-guarantors)) |
+| `submit_vehicle` | Vehicle photo, registration papers and vehicle details ([5.3](#53-vehicle)) |
+| `add_guarantors` | Only if guarantors are switched back on ([5.4](#54-guarantors-switched-off)) |
 | `await_review` | "We're reviewing your application" |
 | `add_bank_account` | Approved; add a bank account ([section 7](#7-bank-account-individual-riders)) |
 | `contact_support` | Rejected (show `rejectionReason`) |
@@ -171,11 +173,13 @@ After login, call `GET /kyc/status` ([section 4](#4-onboarding-checklist)) to de
 
 | Individual rider | Company rider |
 |---|---|
-| 1. NIN, 2. selfie, 3. two guarantors, 4. admin approval, 5. bank account. Documents ([section 6](#6-documents)) are recommended | Documents if their company asks for them, then approval if they signed up themselves |
+| 1. NIN, 2. selfie, 3. vehicle documents, 4. admin approval, 5. bank account | Documents if their company asks for them, then approval if they signed up themselves |
 
 ---
 
 ## 5. Identity checks (individual riders)
+
+Three steps, in order: **NIN → selfie → vehicle**. Then a Riderr admin reviews the application.
 
 - **Provider:** checks run through Prembly.
 - **"Try again later" codes:** `KYC_PROVIDER_UNAVAILABLE` (503), `KYC_NOT_CONFIGURED` (503) and `KYC_TRY_LATER` (429). **None of them uses up an attempt.**
@@ -217,33 +221,54 @@ A partial name match returns `200` with `nin.status: "manual_review"`; an admin 
 | `FACE_FAILED` | Not a live photo, or doesn't match the NIN photo. `message` says what to fix (light, glasses, cap) |
 | `FACE_ATTEMPTS_EXCEEDED` (429) | 3 tries used |
 
-### 5.3 Guarantors
+### 5.3 Vehicle
 
-`POST /kyc/guarantors`
+`POST /kyc/vehicle`: `multipart/form-data`, available once the NIN and selfie steps are done.
+
+| Field | What |
+|---|---|
+| `vehicle_photo` | **Required.** A clear photo of the vehicle with the **plate number visible** |
+| `vehicle_registration` | **Required.** The vehicle registration papers (photo or PDF) |
+| `vehicleType`, `plateNumber`, `vehicleColor`, `vehicleMake`, `vehicleModel`, `vehicleYear` | Optional: correct the vehicle details given at sign-up |
+
+**Rules:**
+- **Files:** JPEG, PNG, WEBP or PDF, at most 8 MB each.
+- **Uploading in parts:** the two files can be sent together or in separate calls. Sending one again replaces it.
+- **Response:** the same as `GET /kyc/status`.
+  - When both files are in, `checks.vehicle.status` becomes `pending` and `nextStep` becomes `await_review`.
+  - `checks.vehicle.missing` lists what's still needed.
+- **Review:** a Riderr admin checks the documents against the vehicle details, then approves the whole application.
+  - If the admin rejects them, the rider gets a push (`data.type: "vehicle_rejected"`) and `nextStep` goes back to `submit_vehicle`.
+  - `checks.vehicle.failureReason` says what to fix.
 
 ```json
-{
-  "guarantors": [
-    { "name": "Musa Ibrahim", "phone": "08031110001", "relationship": "family", "address": "12 Zoo Rd, Kano", "occupation": "Teacher" },
-    { "name": "Grace Okafor", "phone": "08031110002", "relationship": "employer" }
-  ]
+"vehicle": {
+  "status": "pending",
+  "required": ["vehicle_photo", "vehicle_registration"],
+  "missing": [],
+  "failureReason": null,
+  "documents": [ { "type": "vehicle_photo", "url": "/api/documents/6b0e...", "verified": false, "uploadedAt": "...", "rejectionReason": null } ],
+  "details": { "vehicleType": "bike", "plateNumber": "KAN123AB", "vehicleColor": "Red", "vehicleMake": "Bajaj", "vehicleModel": "Boxer", "vehicleYear": 2022 },
+  "endpoint": "/api/kyc/vehicle"
 }
 ```
 
-- **`relationship`:** `family`, `employer`, `religious_leader`, `community_leader`, `friend`, `colleague` or `other`.
-- **Phone rules:** the rider's own phone isn't allowed, and the two guarantors need different phones.
-- **The link is returned only once.** Each guarantor in the response has a `link`; open the share sheet (WhatsApp or SMS) right away. Links last 72 hours.
-
-```json
-{ "success": true, "data": { "guarantors": [ { "id": "...", "name": "Musa Ibrahim", "link": "https://riderr.ng/guarantor/<token>", "expiresAt": "..." } ] } }
-```
-
-| Endpoint | Use |
+| Code | Meaning |
 |---|---|
-| `POST /kyc/guarantors/:guarantorId/link` | New link (old one stops working) |
-| `DELETE /kyc/guarantors/:guarantorId` | Remove one who declined or failed, to add someone else |
+| `NIN_REQUIRED`, `SELFIE_REQUIRED` | Do the earlier steps first |
+| `NO_DOCUMENTS` | No files sent while some are still missing |
+| `INVALID_FILE` | Wrong file type, too large, or unknown field |
+| `INVALID_VEHICLE` | Bad vehicle type, plate or year |
+| `PLATE_IN_USE` (409) | That plate is registered to another rider |
 
-The guarantor confirms on a web page with an SMS code and their own NIN. The rider gets a push when each guarantor confirms, declines or fails. Then the application goes to admin review (`await_review`).
+The same files can also be sent with `POST /driver/documents` ([section 6](#6-documents)); they count for this step either way.
+
+### 5.4 Guarantors (switched off)
+
+Guarantors are **not required right now**:
+- **Status:** `GET /kyc/status` shows `checks.guarantors.status: "not_required"`, and `nextStep` never becomes `add_guarantors`.
+- **Adding one:** `POST /kyc/guarantors` returns `400 GUARANTORS_NOT_REQUIRED`.
+- **Turning them back on:** Riderr can switch them on later (`KYC_REQUIRED_GUARANTORS=2` on the server). The flow is then: `POST /kyc/guarantors { "guarantors": [{ "name", "phone", "relationship", "address"?, "occupation"? }] }`, which returns a one-time `link` per guarantor to share; then `POST /kyc/guarantors/:id/link` (new link) and `DELETE /kyc/guarantors/:id`. Each guarantor confirms on a web page with an SMS code and their own NIN.
 
 ---
 
@@ -650,11 +675,12 @@ const socket = io("https://riderr-backend.onrender.com", { auth: { token: access
 | `delivery_cancelled` | The customer cancelled | Home |
 | `driver_approved` | Approved (identity checks, documents or by the company) | Home: can work now |
 | `document_rejected` | A document needs uploading again (`documentType`) | Documents |
+| `vehicle_rejected` | The admin rejected the vehicle documents | Vehicle step |
 | `shift_reminder`, `shift_ended`, `pause_ended` | Schedule | Go online / home |
 | `reward_earned` | Bonus earned (`amount`) | Rewards |
 
 There are also pushes for:
-- a guarantor confirming or declining, and identity approved or rejected;
+- identity approved or rejected, and vehicle documents rejected (`vehicle_rejected`);
 - being taken offline over the commission limit, and a commission payment received;
 - payouts.
 
@@ -675,6 +701,9 @@ There are also pushes for:
 | `NIN_IN_USE` | 409 | NIN | |
 | `NIN_ATTEMPTS_EXCEEDED`, `FACE_ATTEMPTS_EXCEEDED` | 429 | identity | Contact support |
 | `NIN_REQUIRED`, `INVALID_IMAGE`, `FACE_FAILED` | 400 | selfie | See [5.2](#52-selfie) |
+| `SELFIE_REQUIRED`, `INVALID_VEHICLE`, `NO_DOCUMENTS` | 400 | vehicle | See [5.3](#53-vehicle) |
+| `PLATE_IN_USE` | 409 | vehicle | Plate registered to another rider |
+| `GUARANTORS_NOT_REQUIRED` | 400 | guarantors | Skip: guarantors are switched off |
 | `KYC_PROVIDER_UNAVAILABLE`, `KYC_NOT_CONFIGURED` | 503 | identity | Try later (no attempt used) |
 | `KYC_TRY_LATER` | 429 | identity | Wait 10 minutes |
 | `INVALID_FILE`, `NO_DOCUMENTS` | 400 | documents | |
@@ -702,6 +731,6 @@ There are also pushes for:
 - **Don't poll job lists** (`/deliveries/driver/nearby`, `/rides/driver/nearby`) until `canWork` is true and the rider is online. Before that, they correctly return `403`/`400`.
 - **While online:** send `POST /driver/location` every 1-2 minutes (on the web, keep the tab open).
 - **Selfie:** live camera only, not the gallery.
-- **Guarantor links:** share the moment they're returned; they're shown only once.
+- **Vehicle step:** check `checks.vehicle.missing` to show which photo is still needed.
 - **On `403` codes:** route to the matching screen ([section 23](#23-error-codes)) rather than showing a generic error.
 - **Withdraw and pay buttons:** disable them while the request runs.
