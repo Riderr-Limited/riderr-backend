@@ -9,7 +9,13 @@ import crypto from "crypto";
 const getKey = () => {
   const hex = process.env.KYC_ENCRYPTION_KEY;
   if (!hex || !/^[0-9a-fA-F]{64}$/.test(hex)) {
-    throw new Error("KYC_ENCRYPTION_KEY is missing or invalid (expected 64 hex characters)");
+    // Server misconfiguration, not the rider's fault: log the real reason,
+    // show the rider a clear message instead of a generic 500.
+    console.error(`[KYC] KYC_ENCRYPTION_KEY is ${hex ? "invalid (expected 64 hex characters)" : "missing"}. Set it in the server environment.`);
+    const err = new Error("Identity verification isn't available right now. Please try again later.");
+    err.statusCode = 503;
+    err.code = "KYC_NOT_CONFIGURED";
+    throw err;
   }
   return Buffer.from(hex, "hex");
 };
@@ -32,6 +38,20 @@ export const decrypt = (payload) => {
   const decipher = crypto.createDecipheriv("aes-256-gcm", getKey(), Buffer.from(iv, "base64"));
   decipher.setAuthTag(Buffer.from(tag, "base64"));
   return Buffer.concat([decipher.update(Buffer.from(data, "base64")), decipher.final()]).toString("utf8");
+};
+
+/** AES-256-GCM for binary data (selfie images). Returns { iv, tag, data } buffers. */
+export const encryptBuffer = (buf) => {
+  const iv = crypto.randomBytes(12);
+  const cipher = crypto.createCipheriv("aes-256-gcm", getKey(), iv);
+  const data = Buffer.concat([cipher.update(buf), cipher.final()]);
+  return { iv, tag: cipher.getAuthTag(), data };
+};
+
+export const decryptBuffer = ({ iv, tag, data }) => {
+  const decipher = crypto.createDecipheriv("aes-256-gcm", getKey(), Buffer.from(iv));
+  decipher.setAuthTag(Buffer.from(tag));
+  return Buffer.concat([decipher.update(Buffer.from(data)), decipher.final()]);
 };
 
 /** Deterministic keyed hash, for uniqueness lookups ("is this NIN already used?"). */

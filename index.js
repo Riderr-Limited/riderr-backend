@@ -14,6 +14,8 @@ import supportSocket from "./socket/supportSocket.js";
 import adminChatSocket from "./socket/adminChatSocket.js";
 import startAutoExpireJob from "./jobs/autoExpireDeliveries.js";
 import startNotifyUnassignedPartnerDeliveriesJob from "./jobs/notifyUnassignedPartnerDeliveries.js";
+import startDispatchWavesJob from "./jobs/dispatchWaves.js";
+import startRiderProgramsJob from "./jobs/riderPrograms.js";
 
 import path from "path";
 import { fileURLToPath } from "url";
@@ -140,11 +142,18 @@ const startServer = async () => {
     // Start background jobs
     startAutoExpireJob();
     startNotifyUnassignedPartnerDeliveriesJob();
+    startDispatchWavesJob(() => app.get("io"));
+    startRiderProgramsJob();
 
     // Store io instance BEFORE server starts so controllers can access it
     app.set("io", io);
 
     // Start the server
+    // Identity checks can't save NINs or selfies without this key.
+    if (!/^[0-9a-fA-F]{64}$/.test(process.env.KYC_ENCRYPTION_KEY || "")) {
+      console.error(" WARNING: KYC_ENCRYPTION_KEY is missing or invalid. Rider identity verification will fail until it is set (64 hex characters, same value on every server).");
+    }
+
     httpServer.listen(PORT, "0.0.0.0", () => {
       console.log("\n" + "=".repeat(60));
       console.log(` Server running on port ${PORT}`);

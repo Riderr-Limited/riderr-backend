@@ -1,10 +1,16 @@
 import Driver from "../models/riders.models.js";
+import { recordCashDelivery } from "../services/payments/commission.service.js";
+import { getFileUrl, deleteFile } from "../middlewares/upload.middleware.js";
+import { periodRange, getRiderEarnings, getRiderEarningsHistory } from "../services/payments/earnings.service.js";
+import { workBlock } from "../services/payments/commission.service.js";
 import User from "../models/user.models.js";
 import Delivery from "../models/delivery.models.js";
+import Payment from "../models/payments.models.js";
 import Company from "../models/company.models.js";
 import mongoose from "mongoose";
 import { validationResult } from "express-validator";
 import { sendNotification } from "../utils/notification.js";
+import { visibleToDriverFilter, isOfferedTo, onDriverRejected } from "../services/dispatch/dispatch.service.js";
 
 /**
  * UTILITY FUNCTIONS
@@ -523,6 +529,12 @@ export const toggleDriverOnlineStatus = async (req, res) => {
       });
     }
 
+    // Riders who owe too much cash commission must pay before working again.
+    if (isOnline) {
+      const block = workBlock(driver);
+      if (block) return res.status(403).json(block);
+    }
+
     // Validate if driver can go online
     // if (isOnline) {
     //   const validation = await validateDriverForOnline(driver);
@@ -766,95 +778,27 @@ export const getDriverEarnings = async (req, res) => {
       });
     }
 
-    const { period = "week", startDate, endDate } = req.query;
-
-    let matchStage = { driverId: driver._id, status: "delivered" };
-
-    // Apply date filter
-    if (startDate && endDate) {
-      matchStage.deliveredAt = {
-        $gte: new Date(startDate),
-        $lte: new Date(endDate),
-      };
-    } else {
-      // Default to period filter
-      const date = new Date();
-      switch (period) {
-        case "today":
-          date.setHours(0, 0, 0, 0);
-          matchStage.deliveredAt = { $gte: date };
-          break;
-        case "week":
-          date.setDate(date.getDate() - 7);
-          matchStage.deliveredAt = { $gte: date };
-          break;
-        case "month":
-          date.setMonth(date.getMonth() - 1);
-          matchStage.deliveredAt = { $gte: date };
-          break;
-        case "year":
-          date.setFullYear(date.getFullYear() - 1);
-          matchStage.deliveredAt = { $gte: date };
-          break;
-      }
-    }
-
-    const earnings = await Delivery.aggregate([
-      { $match: matchStage },
-      {
-        $group: {
-          _id: null,
-          totalEarnings: {
-            $sum: {
-              $add: ["$fare.totalFare", { $ifNull: ["$tip.amount", 0] }],
-            },
-          },
-          totalDeliveries: { $sum: 1 },
-          totalTips: { $sum: { $ifNull: ["$tip.amount", 0] } },
-          averageRating: { $avg: "$rating" },
-        },
-      },
+    // Real money: worked out from payments, for deliveries and rides, net of
+    // Riderr's commission (services/payments/earnings.service.js).
+    const range = periodRange({ period: req.query.period || "week", startDate: req.query.startDate, endDate: req.query.endDate });
+    const e = await getRiderEarnings(driver, range);
+    const averageRating = await Delivery.aggregate([
+      { $match: { driverId: driver._id, rating: { $gte: 1 } } },
+      { $group: { _id: null, avg: { $avg: "$rating" } } },
     ]);
-
-    // Get daily earnings for chart
-    const dailyEarnings = await Delivery.aggregate([
-      {
-        $match: {
-          driverId: driver._id,
-          status: "delivered",
-          deliveredAt: {
-            $gte: new Date(Date.now() - 30 * 24 * 60 * 60 * 1000),
-          },
-        },
-      },
-      {
-        $group: {
-          _id: { $dateToString: { format: "%Y-%m-%d", date: "$deliveredAt" } },
-          earnings: {
-            $sum: {
-              $add: ["$fare.totalFare", { $ifNull: ["$tip.amount", 0] }],
-            },
-          },
-          deliveries: { $sum: 1 },
-        },
-      },
-      { $sort: { _id: 1 } },
-    ]);
-
-    const result = earnings[0] || {
-      totalEarnings: 0,
-      totalDeliveries: 0,
-      totalTips: 0,
-      averageRating: 0,
-    };
-
-    res.status(200).json({
+    return res.status(200).json({
       success: true,
       data: {
-        summary: result,
-        dailyEarnings,
-        period,
-        currency: "NGN",
+        ...e,
+        // Older app versions read these.
+        summary: {
+          totalEarnings: e.netEarnings,
+          totalDeliveries: e.jobs.total,
+          totalTips: 0,
+          averageRating: averageRating[0]?.avg ? Math.round(averageRating[0].avg * 10) / 10 : 0,
+        },
+        dailyEarnings: e.daily.map((d) => ({ _id: d.date, earnings: d.earnings, deliveries: d.jobs })),
+        period: range.period,
       },
     });
   } catch (error) {
@@ -863,6 +807,24 @@ export const getDriverEarnings = async (req, res) => {
       success: false,
       message: "Failed to get earnings",
     });
+  }
+};
+
+/**
+ * @desc    The rider's jobs with what they earned and the payout for each
+ * @route   GET /api/driver/earnings/history?page&limit&type=delivery|ride&method=cash|app&period|startDate&endDate
+ * @access  Private (Driver)
+ */
+export const getDriverEarningsHistory = async (req, res) => {
+  try {
+    const driver = await Driver.findOne({ userId: req.user._id });
+    if (!driver) return res.status(404).json({ success: false, message: "Driver profile not found" });
+    const range = req.query.period || req.query.startDate ? periodRange(req.query) : {};
+    const data = await getRiderEarningsHistory(driver, { ...req.query, ...range });
+    res.status(200).json({ success: true, data });
+  } catch (error) {
+    console.error(" Get earnings history error:", error);
+    res.status(500).json({ success: false, message: "Failed to get earnings history" });
   }
 };
 
@@ -883,129 +845,27 @@ export const getDriverStats = async (req, res) => {
       });
     }
 
-    // Calculate various stats
-    const today = new Date();
-    today.setHours(0, 0, 0, 0);
-
-    const weekAgo = new Date();
-    weekAgo.setDate(weekAgo.getDate() - 7);
-
-    const monthAgo = new Date();
-    monthAgo.setMonth(monthAgo.getMonth() - 1);
-
-    const [
-      todayStats,
-      weekStats,
-      monthStats,
-      allTimeStats,
-      ratingDistribution,
-    ] = await Promise.all([
-      // Today's stats
+    // Earnings: real payments, deliveries and rides, net of commission.
+    const stat = (e) => ({ earnings: e.netEarnings, deliveries: e.jobs.total, jobs: e.jobs, fares: e.fares, commission: e.commission });
+    const [today, week, month, all, ratingDistribution, ratingAvg] = await Promise.all([
+      getRiderEarnings(driver, periodRange({ period: "today" })),
+      getRiderEarnings(driver, periodRange({ period: "week" })),
+      getRiderEarnings(driver, periodRange({ period: "month" })),
+      getRiderEarnings(driver, periodRange({ period: "all" })),
       Delivery.aggregate([
-        {
-          $match: {
-            driverId: driver._id,
-            status: "delivered",
-            deliveredAt: { $gte: today },
-          },
-        },
-        {
-          $group: {
-            _id: null,
-            earnings: {
-              $sum: {
-                $add: ["$fare.totalFare", { $ifNull: ["$tip.amount", 0] }],
-              },
-            },
-            deliveries: { $sum: 1 },
-          },
-        },
-      ]),
-
-      // Week's stats
-      Delivery.aggregate([
-        {
-          $match: {
-            driverId: driver._id,
-            status: "delivered",
-            deliveredAt: { $gte: weekAgo },
-          },
-        },
-        {
-          $group: {
-            _id: null,
-            earnings: {
-              $sum: {
-                $add: ["$fare.totalFare", { $ifNull: ["$tip.amount", 0] }],
-              },
-            },
-            deliveries: { $sum: 1 },
-          },
-        },
-      ]),
-
-      // Month's stats
-      Delivery.aggregate([
-        {
-          $match: {
-            driverId: driver._id,
-            status: "delivered",
-            deliveredAt: { $gte: monthAgo },
-          },
-        },
-        {
-          $group: {
-            _id: null,
-            earnings: {
-              $sum: {
-                $add: ["$fare.totalFare", { $ifNull: ["$tip.amount", 0] }],
-              },
-            },
-            deliveries: { $sum: 1 },
-          },
-        },
-      ]),
-
-      // All time stats
-      Delivery.aggregate([
-        {
-          $match: {
-            driverId: driver._id,
-            status: "delivered",
-          },
-        },
-        {
-          $group: {
-            _id: null,
-            earnings: {
-              $sum: {
-                $add: ["$fare.totalFare", { $ifNull: ["$tip.amount", 0] }],
-              },
-            },
-            deliveries: { $sum: 1 },
-            averageRating: { $avg: "$rating" },
-          },
-        },
-      ]),
-
-      // Rating distribution
-      Delivery.aggregate([
-        {
-          $match: {
-            driverId: driver._id,
-            status: "delivered",
-            rating: { $exists: true },
-          },
-        },
-        {
-          $group: {
-            _id: "$rating",
-            count: { $sum: 1 },
-          },
-        },
+        { $match: { driverId: driver._id, rating: { $gte: 1 } } },
+        { $group: { _id: "$rating", count: { $sum: 1 } } },
         { $sort: { _id: 1 } },
       ]),
+      Delivery.aggregate([
+        { $match: { driverId: driver._id, rating: { $gte: 1 } } },
+        { $group: { _id: null, avg: { $avg: "$rating" } } },
+      ]),
     ]);
+    const todayStats = [stat(today)];
+    const weekStats = [stat(week)];
+    const monthStats = [stat(month)];
+    const allTimeStats = [{ ...stat(all), averageRating: ratingAvg[0]?.avg ? Math.round(ratingAvg[0].avg * 10) / 10 : 0, commissionOwedNow: all.commissionOwedNow }];
 
     // Calculate acceptance rate
     const acceptanceRate = driver.totalRequests
@@ -1089,7 +949,8 @@ export const getDeliveryRequests = async (req, res) => {
     // Find available deliveries
     const deliveries = await Delivery.find({
       status: "created",
-      driverId: { $exists: false },
+      driverId: null, // matches missing too (re-dispatched deliveries)
+      ...visibleToDriverFilter(driver._id),
     })
       .populate("customerId", "name rating")
       .sort({ createdAt: -1 })
@@ -1223,6 +1084,13 @@ export const acceptDelivery = async (req, res) => {
       });
     }
 
+    const commissionStop = workBlock(driver);
+    if (commissionStop) {
+      await session.abortTransaction();
+      session.endSession();
+      return res.status(403).json(commissionStop);
+    }
+
     // Check if driver is available
     if (!driver.isOnline || !driver.isAvailable || driver.currentDeliveryId) {
       await session.abortTransaction();
@@ -1250,6 +1118,17 @@ export const acceptDelivery = async (req, res) => {
       return res.status(400).json({
         success: false,
         message: "Delivery is no longer available",
+      });
+    }
+
+    // Priority dispatch: only riders this request was offered to can take it.
+    if (!isOfferedTo(delivery, driver._id)) {
+      await session.abortTransaction();
+      session.endSession();
+      return res.status(403).json({
+        success: false,
+        message: "This request was offered to other riders first. It will open to you if they don't accept.",
+        code: "NOT_OFFERED_YET",
       });
     }
 
@@ -1282,6 +1161,13 @@ export const acceptDelivery = async (req, res) => {
     await saveDriverDetailsToDelivery(delivery._id, driver);
 
     await Promise.all([delivery.save({ session }), driver.save({ session })]);
+    // Link the delivery's payment to this rider (it may still name a rider
+    // who accepted and then cancelled).
+    await Payment.updateMany(
+      { deliveryId: delivery._id, status: { $in: ["pending", "successful"] }, "metadata.payoutStatus": { $nin: ["processing", "paid"] } },
+      { $set: { driverId: driver._id, companyId: driver.companyId?._id || driver.companyId || null } },
+      { session }
+    );
 
     // Notify customer
     const customer = await User.findById(delivery.customerId);
@@ -1581,7 +1467,18 @@ export const completeDelivery = async (req, res) => {
     driver.isAvailable = true;
     driver.totalDeliveries = (driver.totalDeliveries || 0) + 1;
 
-    await Promise.all([delivery.save({ session }), driver.save({ session })]);
+    // Cash delivery: the rider has collected the fare, so record the cash
+    // payment and Riderr's commission (owed by the rider, deducted from their
+    // next in-app payout).
+    let cashCommission = null;
+    if (delivery.payment?.method === 'cash') {
+      cashCommission = await recordCashDelivery(delivery, driver, { session });
+      delivery.payment.status = 'paid';
+      delivery.payment.paidAt = delivery.payment.paidAt || new Date();
+    }
+
+    await delivery.save({ session });
+    await driver.save({ session });
 
     // Notify customer
     const customer = await User.findById(delivery.customerId);
@@ -3021,7 +2918,8 @@ export const getNearbyDeliveryRequests = async (req, res) => {
     // Find available deliveries that don't have a driver yet
     const deliveries = await Delivery.find({
       status: "created",
-      driverId: { $exists: false },
+      driverId: null, // matches missing too (re-dispatched deliveries)
+      ...visibleToDriverFilter(driver._id),
     })
       .populate("customerId", "name phone avatarUrl rating")
       .sort({ createdAt: -1 })
@@ -3136,8 +3034,9 @@ export const rejectDelivery = async (req, res) => {
     }
 
     //  FIX: Store rejection in the delivery document
-    const delivery = await Delivery.findByIdAndUpdate(
-      deliveryId,
+    // Only open requests can be declined (not jobs already taken by a rider).
+    const delivery = await Delivery.findOneAndUpdate(
+      { _id: deliveryId, status: "created", $or: [{ driverId: null }, { driverId: { $exists: false } }] },
       {
         $push: {
           rejectedByDrivers: {
@@ -3155,13 +3054,14 @@ export const rejectDelivery = async (req, res) => {
     if (!delivery) {
       return res.status(404).json({
         success: false,
-        message: "Delivery not found",
+        message: "Delivery not found, or it's no longer open",
       });
     }
 
     // Update driver stats
     driver.totalRequests = (driver.totalRequests || 0) + 1;
     await driver.save();
+    await onDriverRejected(deliveryId);
 
     console.log(` Driver ${driver._id} rejected delivery ${deliveryId}: ${reason || 'No reason'}`);
 

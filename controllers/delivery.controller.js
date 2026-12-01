@@ -9,6 +9,12 @@ import { sendNotification, NotificationTemplates } from "../utils/notification.j
 import crypto from "crypto";
 import { smartReverseGeocode } from "../utils/geocoding.js";
 import Payment from '../models/payments.models.js'
+import { startDispatch, dispatchConfig, visibleToDriverFilter, isOfferedTo, onDriverRejected, redispatchDelivery } from "../services/dispatch/dispatch.service.js";
+import { splitAmount } from "../services/payments/payout.service.js";
+import { recordCashCommission, recordCashDelivery } from "../services/payments/commission.service.js";
+import { workBlock } from "../services/payments/commission.service.js";
+import { findCompanyAdminUser } from "../utils/companyUser.js";
+import { markRefundPending, pendingRefundMessage } from "../services/payments/refund.service.js";
 
 // Notify all admin users
 const notifyAdmins = async (title, message, data = {}) => {
@@ -364,7 +370,8 @@ export const getNearbyDeliveryRequests = async (req, res) => {
     //  STEP 1: Get all available deliveries with basic filters
     const deliveries = await Delivery.find({
       status: "created",
-      driverId: { $exists: false },
+      driverId: null, // matches missing too (re-dispatched deliveries)
+      ...visibleToDriverFilter(driver._id),
     })
       .populate("customerId", "name phone avatarUrl rating")
       .sort({ createdAt: -1 })
@@ -575,6 +582,14 @@ export const acceptDelivery = async (req, res) => {
       });
     }
 
+    // Riders who owe too much cash commission must pay before taking jobs.
+    const commissionStop = workBlock(driver);
+    if (commissionStop) {
+      await session.abortTransaction();
+      await session.endSession();
+      return res.status(403).json(commissionStop);
+    }
+
     if (!driver.isOnline || !driver.isAvailable || driver.currentDeliveryId) {
       await session.abortTransaction();
       await session.endSession();
@@ -603,6 +618,17 @@ export const acceptDelivery = async (req, res) => {
       return res.status(404).json({
         success: false,
         message: "This delivery request no longer exists or has been cancelled",
+      });
+    }
+
+    // Priority dispatch: only riders this request was offered to can take it.
+    if (!isOfferedTo(delivery, driver._id)) {
+      await session.abortTransaction();
+      await session.endSession();
+      return res.status(403).json({
+        success: false,
+        message: "This request was offered to other riders first. It will open to you if they don't accept.",
+        code: "NOT_OFFERED_YET",
       });
     }
 
@@ -697,9 +723,8 @@ export const acceptDelivery = async (req, res) => {
             currency: 'NGN',
             status: 'pending',
             paymentMethod: 'cash',
-            companyAmount: delivery.fare.totalFare,
-            platformFee: 0,
-            paymentType: 'cash_on_delivery',
+            ...splitAmount(delivery.fare.totalFare, 'delivery'),
+            paymentType: 'cash',
             metadata: {
               paymentType: 'cash',
               requiresCashCollection: true,
@@ -707,6 +732,11 @@ export const acceptDelivery = async (req, res) => {
               paymentStatus: 'to_be_collected',
             },
           });
+          await payment.save({ session });
+        } else if (payment.status !== 'successful') {
+          // Left from a rider who accepted and then cancelled.
+          payment.driverId = driver._id;
+          payment.companyId = driver.companyId?._id || driver.companyId || null;
           await payment.save({ session });
         }
       } catch (error) {
@@ -1057,7 +1087,18 @@ export const completeDelivery = async (req, res) => {
     driver.currentDeliveryId = null;
     driver.isAvailable = true;
 
-    await Promise.all([delivery.save({ session }), driver.save({ session })]);
+    // Cash delivery: the rider has collected the fare, so record the cash
+    // payment and Riderr's commission (owed by the rider, deducted from their
+    // next in-app payout).
+    let cashCommission = null;
+    if (delivery.payment?.method === 'cash') {
+      cashCommission = await recordCashDelivery(delivery, driver, { session });
+      delivery.payment.status = 'paid';
+      delivery.payment.paidAt = delivery.payment.paidAt || new Date();
+    }
+
+    await delivery.save({ session });
+    await driver.save({ session });
 
     const customer = await User.findById(delivery.customerId);
     if (customer) {
@@ -1311,6 +1352,15 @@ export const rejectDelivery = async (req, res) => {
       });
     }
 
+    // Only open requests can be declined (not jobs already taken by a rider).
+    if (delivery.status !== "created" || delivery.driverId) {
+      return res.status(400).json({
+        success: false,
+        message: "This request is no longer open",
+        code: "NOT_OPEN",
+      });
+    }
+
     // Check if already rejected by this driver
     if (delivery.rejectedByDrivers && Array.isArray(delivery.rejectedByDrivers)) {
       const alreadyRejected = delivery.rejectedByDrivers.some(
@@ -1342,6 +1392,7 @@ export const rejectDelivery = async (req, res) => {
     });
 
     await delivery.save();
+    await onDriverRejected(delivery._id);
 
     // Update driver stats
     await Driver.findByIdAndUpdate(driver._id, {
@@ -1378,6 +1429,26 @@ export const rejectDelivery = async (req, res) => {
 /**
  *  FIXED: Get delivery details with complete driver and company info
  */
+// Who may see or act on a delivery: its customer, the rider assigned to it
+// (or any rider for an open request, when allowOpenToRiders), the company it
+// belongs to, and admins. Before, every rider passed this check.
+const deliveryAccess = async (user, delivery, { allowOpenToRiders = false } = {}) => {
+  const id = (v) => String(v?._id || v || "");
+  const isCustomer = id(delivery.customerId) === String(user._id);
+  const isAdmin = user.role === "admin";
+  const isCompany = user.role === "company_admin" && !!delivery.companyId && id(delivery.companyId) === String(user.companyId);
+  let isDriver = false;
+  if (user.role === "driver") {
+    const me = await Driver.findOne({ userId: user._id }).select("_id").lean();
+    if (me) {
+      isDriver = delivery.driverId
+        ? id(delivery.driverId) === String(me._id)
+        : allowOpenToRiders && delivery.status === "created";
+    }
+  }
+  return { isCustomer, isDriver, isCompany, isAdmin, allowed: isCustomer || isDriver || isCompany || isAdmin };
+};
+
 export const getDeliveryDetails = async (req, res) => {
   try {
     const user = req.user;
@@ -1394,11 +1465,9 @@ export const getDeliveryDetails = async (req, res) => {
       });
     }
 
-    const isCustomer = user._id.toString() === delivery.customerId._id.toString();
-    const isDriver = user.role === "driver" && delivery.driverId;
-    const isAdmin = user.role === "admin";
+    const { isCustomer, isDriver, isAdmin, allowed } = await deliveryAccess(user, delivery, { allowOpenToRiders: true });
 
-    if (!isCustomer && !isDriver && !isAdmin) {
+    if (!allowed) {
       return res.status(403).json({
         success: false,
         message: "Access denied",
@@ -1430,7 +1499,7 @@ export const trackDelivery = async (req, res) => {
     const { deliveryId } = req.params;
 
     const delivery = await Delivery.findById(deliveryId)
-      .select("status pickup dropoff driverId driverDetails companyDetails customerId estimatedPickupTime recipientName recipientPhone fare createdAt assignedAt pickedUpAt deliveredAt")
+      .select("status pickup dropoff driverId driverDetails companyId companyDetails customerId estimatedPickupTime recipientName recipientPhone fare createdAt assignedAt pickedUpAt deliveredAt")
       .lean();
 
     if (!delivery) {
@@ -1440,11 +1509,9 @@ export const trackDelivery = async (req, res) => {
       });
     }
 
-    const isCustomer = user._id.toString() === delivery.customerId.toString();
-    const isDriver = user.role === "driver";
-    const isAdmin = user.role === "admin";
+    const { isCustomer, isDriver, isAdmin, allowed } = await deliveryAccess(user, delivery);
 
-    if (!isCustomer && !isDriver && !isAdmin) {
+    if (!allowed) {
       return res.status(403).json({
         success: false,
         message: "Access denied",
@@ -1534,11 +1601,9 @@ export const cancelDelivery = async (req, res) => {
       });
     }
 
-    const isCustomer = user._id.toString() === delivery.customerId.toString();
-    const isDriver = user.role === "driver" && delivery.driverId;
-    const isAdmin = user.role === "admin";
+    const { isCustomer, isDriver, isAdmin, allowed } = await deliveryAccess(user, delivery);
 
-    if (!isCustomer && !isDriver && !isAdmin) {
+    if (!allowed) {
       return res.status(403).json({
         success: false,
         message: "Not authorized to cancel this delivery",
@@ -1664,20 +1729,9 @@ export const rateDelivery = async (req, res) => {
     if (delivery.driverId) {
       const driver = await Driver.findById(delivery.driverId);
       if (driver) {
-        const totalRatings = driver.totalRatings || 0;
-        const currentRating = driver.rating || 0;
-        const newTotalRatings = totalRatings + 1;
-        const newRating =
-          (currentRating * totalRatings + rating) / newTotalRatings;
-
-        driver.rating = newRating;
-        driver.totalRatings = newTotalRatings;
-
-        if (tip && tip > 0) {
-          driver.earnings = (driver.earnings || 0) + tip;
-        }
- 
-        await driver.save();
+        // rating is an object { average, totalRatings, breakdown } on Driver.
+        // (Previously this assigned a number to it, so the save always failed.)
+        await driver.addRating(rating);
 
         const driverUser = await User.findById(driver.userId);
         if (driverUser) {
@@ -1739,7 +1793,7 @@ export const getDeliveryUpdates = async (req, res) => {
     const { deliveryId } = req.params;
 
     const delivery = await Delivery.findById(deliveryId)
-      .select("status pickup dropoff driverId driverDetails tracking estimatedPickupTime pickedUpAt")
+      .select("status pickup dropoff customerId companyId driverId driverDetails tracking estimatedPickupTime pickedUpAt")
       .lean();
 
     if (!delivery) {
@@ -1749,11 +1803,9 @@ export const getDeliveryUpdates = async (req, res) => {
       });
     }
 
-    const isCustomer = user._id.toString() === delivery.customerId.toString();
-    const isDriver = user.role === "driver" && delivery.driverId;
-    const isAdmin = user.role === "admin";
+    const { isCustomer, isDriver, isAdmin, allowed } = await deliveryAccess(user, delivery);
 
-    if (!isCustomer && !isDriver && !isAdmin) {
+    if (!allowed) {
       return res.status(403).json({
         success: false,
         message: "Access denied",
@@ -2595,6 +2647,8 @@ export const createDeliveryRequest = async (req, res) => {
         : null,
 
       status: "created",
+
+      dispatch: { enabled: dispatchConfig().enabled },
     };
 
     const delivery = new Delivery(deliveryData);
@@ -2675,59 +2729,17 @@ export const createDeliveryRequest = async (req, res) => {
       }
     }
 
-    const nearbyDrivers = await Driver.find({
-      isOnline: true,
-      isActive: true,
-      approvalStatus: { $ne: "rejected" },
-      $and: [
-        {
-          $or: [
-            { currentDeliveryId: { $exists: false } },
-            { currentDeliveryId: null },
-          ],
-        },
-        {
-          $or: [
-            { "location.coordinates": { $exists: true, $ne: [0, 0] } },
-            { "currentLocation.lat": { $exists: true } },
-          ],
-        },
-      ],
-    }).populate("userId", "name phone avatarUrl");
-
-    const driversNearPickup = nearbyDrivers.filter((driver) => {
-      let driverLat, driverLng;
-
-      if (
-        driver.location &&
-        driver.location.coordinates &&
-        driver.location.coordinates.length >= 2
-      ) {
-        driverLng = driver.location.coordinates[0];
-        driverLat = driver.location.coordinates[1];
-      } else if (driver.currentLocation?.lat && driver.currentLocation?.lng) {
-        driverLat = driver.currentLocation.lat;
-        driverLng = driver.currentLocation.lng;
-      } else if (driver.lat && driver.lng) {
-        driverLat = driver.lat;
-        driverLng = driver.lng;
-      } else {
-        return false;
-      }
-
-      const distanceToPickup = calculateDistance(
-        pickup.lat,
-        pickup.lng,
-        driverLat,
-        driverLng
-      );
-      return distanceToPickup <= 10;
-    });
-
-    console.log(` Notifying ${driversNearPickup.length} nearby drivers`);
+    // Priority dispatch: best-ranked nearby riders get the request first,
+    // then more riders in waves (see services/dispatch/dispatch.service.js).
+    // Card/transfer deliveries are dispatched by the job once they're paid.
+    const dispatchResult = await startDispatch(delivery, req.app.get("io"));
+    console.log(
+      ` ${dispatchResult.candidateCount} rider(s) nearby, ${dispatchResult.notifiedCount} notified` +
+        (dispatchResult.deferred ? " (waiting for payment)" : "")
+    );
 
     //  NO DRIVERS FOUND  notify admin instead of showing company list
-    if (driversNearPickup.length === 0) {
+    if (dispatchResult.candidateCount === 0) {
       await notifyAdmins(
         "No Drivers Available",
         `Delivery #${delivery.referenceId} has no available drivers nearby. Customer: ${delivery.customerName}. Pickup: ${delivery.pickup.address || "N/A"}. Fare: ${delivery.fare.totalFare.toLocaleString()}`,
@@ -2751,63 +2763,6 @@ export const createDeliveryRequest = async (req, res) => {
           },
         },
       });
-    }
-
-    for (const driver of driversNearPickup) {
-      if (!driver.userId) continue;
-
-      let driverLat, driverLng;
-      
-      if (
-        driver.location &&
-        driver.location.coordinates &&
-        driver.location.coordinates.length >= 2
-      ) {
-        driverLng = driver.location.coordinates[0];
-        driverLat = driver.location.coordinates[1];
-      } else if (driver.currentLocation?.lat && driver.currentLocation?.lng) {
-        driverLat = driver.currentLocation.lat;
-        driverLng = driver.currentLocation.lng;
-      } else if (driver.lat && driver.lng) {
-        driverLat = driver.lat;
-        driverLng = driver.lng;
-      }
-
-      const distanceToPickup = calculateDistance(
-        pickup.lat,
-        pickup.lng,
-        driverLat,
-        driverLng
-      );
-
-      const template = NotificationTemplates.NEW_DELIVERY_REQUEST(
-        delivery._id,
-        distanceToPickup,
-        delivery.fare.totalFare
-      );
-      
-      await sendNotification({
-        userId: driver.userId._id,
-        ...template,
-      });
-    }
-
-    // Also emit socket event so drivers get real-time ping even if push is delayed
-    const io = req.app.get("io");
-    if (io) {
-      for (const driver of driversNearPickup) {
-        if (driver.userId) {
-          io.to(`user_${driver.userId._id}`).emit("delivery:new_request", {
-            deliveryId: delivery._id,
-            referenceId: delivery.referenceId,
-            pickup: delivery.pickup,
-            dropoff: delivery.dropoff,
-            fare: delivery.fare,
-            payment: delivery.payment,
-            itemDetails: delivery.itemDetails,
-          });
-        }
-      }
     }
 
     res.status(201).json({
@@ -2835,8 +2790,8 @@ export const createDeliveryRequest = async (req, res) => {
           ? paymentMethod === "transfer"
             ? "Please complete bank transfer to confirm your delivery"
             : "Please complete card payment to confirm your delivery"
-          : driversNearPickup.length > 0
-          ? `${driversNearPickup.length} nearby driver${driversNearPickup.length !== 1 ? "s" : ""} notified!`
+          : dispatchResult.notifiedCount > 0
+          ? `${dispatchResult.notifiedCount} nearby driver${dispatchResult.notifiedCount !== 1 ? "s" : ""} notified!`
           : "Request created. Searching for available drivers...",
       },
     });
@@ -3264,9 +3219,8 @@ export const confirmCashCollection = async (req, res) => {
         currency: 'NGN',
         status: 'successful',
         paymentMethod: 'cash',
-        companyAmount: delivery.fare.totalFare, // Full amount to company for now
-        platformFee: 0,
-        paymentType: 'cash_on_delivery',
+        ...splitAmount(delivery.fare.totalFare, 'delivery'),
+        paymentType: 'cash',
         paidAt: new Date(),
         verifiedAt: new Date(),
         metadata: {
@@ -3293,6 +3247,10 @@ export const confirmCashCollection = async (req, res) => {
     await delivery.save({ session });
     await payment.save({ session });
 
+    // The rider now holds the cash, so they owe Riderr's commission. It comes
+    // out of their next in-app (card/transfer) payout.
+    const commission = await recordCashCommission(payment._id, driver._id, 'delivery', { session });
+
     await session.commitTransaction();
     session.endSession();
 
@@ -3316,12 +3274,7 @@ export const confirmCashCollection = async (req, res) => {
     if (delivery.companyId) {
       const company = await Company.findById(delivery.companyId);
       if (company) {
-        const companyUser = await User.findOne({
-          $or: [
-            { _id: company.ownerId },
-            { email: company.email }
-          ]
-        });
+        const companyUser = await findCompanyAdminUser(company._id);
 
         if (companyUser) {
           await sendNotification({
@@ -3354,8 +3307,10 @@ export const confirmCashCollection = async (req, res) => {
           _id: payment._id,
           amount: payment.amount,
           status: payment.status,
-          requiresSettlement: true,
-          settlementStatus: 'pending',
+          // Riderr's commission on this job, now owed by the rider and
+          // deducted from their next in-app payout.
+          commissionOwed: commission?.commission ?? 0,
+          riderTotalOwed: (await Driver.findById(driver._id).select('commission').lean())?.commission?.owed || 0,
         },
       },
     });
@@ -3700,6 +3655,140 @@ export const deleteDelivery = async (req, res) => {
   }
 };
 
+/**
+ * The assigned rider cancels before pickup. Like rides (DISPATCH.md), the
+ * delivery goes back out to other riders, skipping this one. After
+ * DELIVERY_MAX_REDISPATCHES rider cancellations (default 3) it is cancelled
+ * and the customer is refunded in full. Once the item is picked up the rider
+ * can't cancel: they finish the delivery or ask for a rescue.
+ */
+const riderCancelDelivery = async (req, res, delivery, reason) => {
+  const user = req.user;
+  const io = req.app.get('io');
+  const driver = await Driver.findOne({ userId: user._id });
+
+  if (delivery.status === 'picked_up') {
+    return res.status(400).json({
+      success: false,
+      code: 'ITEM_PICKED_UP',
+      message: "You already have the item, so this delivery can't be cancelled. Complete it, or request a rescue if you can't continue.",
+    });
+  }
+  if (delivery.status !== 'assigned') {
+    return res.status(400).json({ success: false, message: `Delivery cannot be cancelled from status: ${delivery.status}` });
+  }
+
+  const maxRedispatch = Number(process.env.DELIVERY_MAX_REDISPATCHES ?? 3);
+  const canRedispatch = (delivery.redispatchCount || 0) < maxRedispatch;
+  const now = new Date();
+  const cancellation = { driverId: driver._id, reason, at: now };
+
+  const update = canRedispatch
+    ? {
+        $set: {
+          status: 'created',
+          companyId: null,
+          assignedAt: null,
+          estimatedPickupTime: null,
+          'dispatch.startedAt': null,
+          'dispatch.wave': 0,
+          'dispatch.nextWaveAt': null,
+          'dispatch.openToAll': false,
+          'dispatch.notifiedDriverIds': [],
+        },
+        $unset: { driverId: 1, driverDetails: 1, companyDetails: 1 },
+        $inc: { redispatchCount: 1 },
+        $push: {
+          driverCancellations: cancellation,
+          rejectedByDrivers: { driverId: driver._id, rejectedAt: now, reason: `Cancelled after accepting: ${reason}` },
+        },
+      }
+    : {
+        $set: {
+          status: 'cancelled',
+          cancelledAt: now,
+          cancelledBy: { userId: user._id, role: 'driver', reason },
+        },
+        $push: { driverCancellations: cancellation },
+      };
+
+  // Atomic, in case the customer cancels or the rider picks up at the same time.
+  const released = await Delivery.findOneAndUpdate(
+    { _id: delivery._id, driverId: driver._id, status: 'assigned' },
+    update,
+    { new: true }
+  );
+  if (!released) {
+    return res.status(400).json({ success: false, message: 'This delivery can no longer be cancelled' });
+  }
+
+  await Driver.updateOne(
+    { _id: driver._id, currentDeliveryId: delivery._id },
+    { $set: { currentDeliveryId: null, isAvailable: true } }
+  );
+  // The payment no longer belongs to this rider.
+  await Payment.updateMany(
+    { deliveryId: delivery._id, driverId: driver._id, 'metadata.payoutStatus': { $nin: ['processing', 'paid'] } },
+    { $set: { driverId: null, companyId: null } }
+  );
+
+  const customerId = delivery.customerId?._id || delivery.customerId;
+
+  if (canRedispatch) {
+    const result = await redispatchDelivery(delivery._id, io).catch((e) => {
+      console.error('Delivery re-dispatch failed:', e.message);
+      return null;
+    });
+    await sendNotification({
+      userId: customerId,
+      type: 'delivery',
+      title: 'Finding you another rider',
+      message: "Your rider had to cancel. We're finding you another one now.",
+      data: { deliveryId: delivery._id, type: 'delivery_redispatched' },
+    }).catch(() => {});
+    io?.to(`user_${customerId}`).emit('delivery:redispatched', {
+      deliveryId: delivery._id,
+      ridersNearby: result?.candidateCount ?? 0,
+    });
+    return res.status(200).json({
+      success: true,
+      message: 'Delivery cancelled. It has been offered to other riders.',
+      data: { deliveryId: delivery._id, redispatched: true },
+    });
+  }
+
+  // Too many rider cancellations: cancel, and refund the customer in full.
+  let refund = { refundPending: false, refundAmount: 0 };
+  if (delivery.payment?.method !== 'cash') {
+    const payment = await Payment.findOne({ deliveryId: delivery._id, status: 'successful' });
+    if (payment) {
+      const pending = markRefundPending(payment, {
+        amount: payment.amount,
+        cancellationFee: 0,
+        reason: `Delivery ${delivery.referenceId} cancelled: riders kept cancelling (${reason})`,
+        requestedBy: user._id,
+      });
+      if (pending.pending) {
+        await payment.save();
+        await Delivery.updateOne({ _id: delivery._id }, { $set: { 'payment.status': 'refund_pending' } });
+        refund = { refundPending: true, refundAmount: pending.amount };
+      }
+    }
+  }
+  await sendNotification({
+    userId: customerId,
+    title: 'Delivery Cancelled',
+    message: `We couldn't keep a rider for this delivery, so it was cancelled.${refund.refundPending ? ` ${pendingRefundMessage(refund.refundAmount)}` : ''}`,
+    data: { type: 'delivery_cancelled', deliveryId: delivery._id, reason, cancelledBy: 'driver', refund },
+  }).catch(() => {});
+  io?.to(`user_${customerId}`).emit('delivery:cancelled', { deliveryId: delivery._id, reason: 'no_rider' });
+  return res.status(200).json({
+    success: true,
+    message: 'Delivery cancelled',
+    data: { deliveryId: delivery._id, redispatched: false },
+  });
+};
+
 export const cancelDeliveryWithRefund = async (req, res) => {
   const session = await mongoose.startSession();
   session.startTransaction();
@@ -3755,6 +3844,14 @@ export const cancelDeliveryWithRefund = async (req, res) => {
       });
     }
 
+    // The assigned rider cancelling: the delivery goes to another rider
+    // instead of being cancelled, and the customer pays no fee.
+    if (isDriver && !isCustomer && !isAdmin) {
+      await session.abortTransaction();
+      session.endSession();
+      return riderCancelDelivery(req, res, delivery, reason);
+    }
+
     // Check if delivery can be cancelled
     if (!['created', 'assigned', 'picked_up'].includes(delivery.status)) {
       await session.abortTransaction();
@@ -3805,84 +3902,24 @@ export const cancelDeliveryWithRefund = async (req, res) => {
 
       console.log(` Refund amount: ${refundAmount}`);
 
-      // Initiate refund via Paystack
-      try {
-        refundResult = await initiateRefund({
-          transaction: payment.paystackReference,
-          amount: refundAmount, // Partial or full refund
-          deliveryId: delivery._id,
-          customer_note: `Your delivery was cancelled. Refund of ${refundAmount.toLocaleString()} has been initiated.${cancellationFee > 0 ? ` Cancellation fee: ${cancellationFee.toLocaleString()}` : ''}`,
-          merchant_note: `Delivery ${delivery.referenceId} cancelled by ${user.role}. Reason: ${reason}`,
-        });
-
-        if (refundResult.success) {
-          console.log(` Refund initiated successfully`);
-          console.log(`   Refund ID: ${refundResult.data.refundId}`);
-
-          // Update payment record
-          payment.status = 'refunded';
-          payment.metadata = {
-            ...payment.metadata,
-            refundStatus: 'processing',
-            refundId: refundResult.data.refundId,
-            refundAmount: refundAmount,
-            cancellationFee: cancellationFee,
-            refundInitiatedAt: new Date(),
-            refundExpectedAt: refundResult.data.expectedAt,
-            cancelledBy: user._id,
-            cancellationReason: reason,
-          };
-          payment.markModified('metadata');
-          
-          payment.auditLog.push({
-            action: 'refund_initiated',
-            timestamp: new Date(),
-            details: {
-              refundId: refundResult.data.refundId,
-              refundAmount,
-              cancellationFee,
-              reason,
-            },
-          });
-
-          await payment.save({ session });
-
-          refundInfo = {
-            refunded: true,
-            refundAmount,
-            cancellationFee,
-            refundId: refundResult.data.refundId,
-            expectedAt: refundResult.data.expectedAt,
-            message: cancellationFee > 0
-              ? `Refund of ${refundAmount.toLocaleString()} initiated (${cancellationFee.toLocaleString()} cancellation fee deducted). Expect refund in 5-10 business days.`
-              : `Full refund of ${refundAmount.toLocaleString()} initiated. Expect refund in 5-10 business days.`,
-          };
-        } else {
-          throw new Error(refundResult.message || 'Refund failed');
-        }
-      } catch (refundError) {
-        console.error(` Refund failed:`, refundError.message);
-        
-        // Mark for manual refund
-        payment.metadata = {
-          ...payment.metadata,
-          refundStatus: 'failed',
-          refundError: refundError.message,
-          requiresManualRefund: true,
-          cancelledBy: user._id,
-          cancellationReason: reason,
-        };
-        payment.markModified('metadata');
-        await payment.save({ session });
-
-        refundInfo = {
-          refunded: false,
-          error: refundError.message,
-          requiresManualProcessing: true,
-          message: 'Automatic refund failed. Our support team will process your refund manually within 24 hours.',
-          supportContact: process.env.SUPPORT_EMAIL || 'support@riderr.com',
-        };
-      }
+      // Refunds are processed manually by the Riderr team: mark it pending.
+      const pending = markRefundPending(payment, {
+        amount: refundAmount,
+        cancellationFee,
+        reason: `Delivery ${delivery.referenceId} cancelled by ${user.role}: ${reason}`,
+        requestedBy: user._id,
+      });
+      if (pending.pending) await payment.save({ session });
+      refundResult = pending;
+      refundInfo = {
+        refunded: false,
+        refundPending: !pending.noRefundNeeded && !pending.alreadyRefunded,
+        refundAmount: pending.amount,
+        cancellationFee,
+        message: pending.noRefundNeeded
+          ? 'Nothing to refund'
+          : `${pendingRefundMessage(pending.amount)}${cancellationFee > 0 ? ` A cancellation fee of ₦${cancellationFee.toLocaleString()} was kept.` : ''}`,
+      };
     } else if (isCashPayment) {
       console.log(` Cash payment - No refund needed`);
       refundInfo = {
@@ -3913,6 +3950,8 @@ export const cancelDeliveryWithRefund = async (req, res) => {
     // Update payment status in delivery
     if (refundInfo?.refunded) {
       delivery.payment.status = 'refunded';
+    } else if (refundInfo?.refundPending) {
+      delivery.payment.status = 'refund_pending';
     } else if (delivery.payment.status === 'paid') {
       delivery.payment.status = 'cancelled';
     }
@@ -3953,7 +3992,7 @@ export const cancelDeliveryWithRefund = async (req, res) => {
       await sendNotification({
         userId: delivery.customerId._id,
         title: ' Delivery Cancelled',
-        message: refundInfo?.refunded
+        message: refundInfo?.refunded || refundInfo?.refundPending
           ? `Your delivery has been cancelled. ${refundInfo.message}`
           : `Your delivery has been cancelled. Reason: ${reason}`,
         data: {

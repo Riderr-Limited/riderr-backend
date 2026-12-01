@@ -1,5 +1,7 @@
 # Individual Rider Verification (KYC) API
 
+> **Building the apps?** Start with [RIDERR_APP_API.md](RIDERR_APP_API.md): every rider, customer and admin endpoint in one guide. This file has the backend detail.
+
 Riderr lets **individuals** (people without a company) sign up as riders. Before they can go online they must pass:
 
 1. **NIN check:** the NIN must exist on NIMC, and the name on it must match the account name.
@@ -182,7 +184,13 @@ On the NIN check, compare `kyc.nin.providerName` (the name NIMC returned) with t
 | Variable | Required | Default | Notes |
 |---|---|---|---|
 | `KYC_ENCRYPTION_KEY` | **yes** | none | 64 hex characters. Generate with `node -e "console.log(require('crypto').randomBytes(32).toString('hex'))"`. **Back it up.** If it's lost, stored NINs can't be read |
-| `KYC_PROVIDER` | | `mock` | `mock` or `dojah` |
+| `KYC_PROVIDER` | | `mock` | `prembly`, `youverify`, `dojah` or `mock` |
+| `PREMBLY_SECRET_KEY` | for Prembly | none | `test_sk_...` (sandbox) or `live_sk_...` (live), from the Prembly dashboard. Only the secret key works for these checks |
+| `PREMBLY_PUBLIC_KEY` | | none | `test_pk_` / `live_pk_`. Only for Prembly's app SDKs; the backend doesn't use it |
+| `PREMBLY_BASE_URL` | | `https://api.prembly.com` | Same host for sandbox and live; the key decides |
+| `PREMBLY_LIVENESS_THRESHOLD` | | `0.8` | Liveness confidence (0-1) needed to pass |
+| `YOUVERIFY_API_KEY` | for YouVerify | none | Secret key from the YouVerify dashboard. Sandbox and live keys are separate |
+| `YOUVERIFY_BASE_URL` | | `https://api.sandbox.youverify.co` | Use `https://api.youverify.co` for live. YouVerify's API doesn't check liveness, so with YouVerify a matching selfie goes to manual review |
 | `DOJAH_APP_ID`, `DOJAH_SECRET_KEY` | for Dojah | none | From the Dojah dashboard |
 | `DOJAH_BASE_URL` | | `https://sandbox.dojah.io` | Use `https://api.dojah.io` for live |
 | `KYC_ALLOW_MOCK` | | `false` | The mock is **blocked in production** unless this is `true` |
@@ -210,5 +218,5 @@ Guarantor OTPs use the existing Twilio Verify settings (`TWILIO_*`). Without Twi
 ## 6. Data protection (NDPA)
 
 - NINs are encrypted with AES-256-GCM. A separate keyed hash is used only to detect duplicate NINs.
-- Selfies are re-encoded, which strips location data, and stored in `private_uploads/kyc/`. They are **not** in the public `/uploads` folder. Only admins can fetch them, through the API.
+- Selfies are re-encoded, which strips location data, then encrypted (AES-256-GCM with `KYC_ENCRYPTION_KEY`) and stored in the database (`kycfiles` collection), so they survive redeploys. They are **not** in the public `/uploads` folder. Only admins can fetch them, through the API.
 - When the rider and the guarantors consent, the time and IP address are recorded.

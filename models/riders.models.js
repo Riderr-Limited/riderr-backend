@@ -34,7 +34,8 @@ const KycSchema = new mongoose.Schema(
 
     face: {
       status: { type: String, enum: CHECK_STATUSES, default: "not_started" },
-      selfiePath: { type: String, select: false }, // private storage, never served statically
+      selfieFileId: { type: mongoose.Schema.Types.ObjectId, ref: "KycFile", select: false }, // encrypted, in the database
+      selfiePath: { type: String, select: false }, // legacy: older selfies saved on the server's disk
       livenessScore: Number,
       matchScore: Number,
       providerRef: String,
@@ -307,6 +308,19 @@ const DriverSchema = new mongoose.Schema(
       }
     },
 
+    // Riderr's commission on cash jobs. The rider keeps the cash, so they owe
+    // the commission; it is taken out of their next in-app (card/transfer)
+    // payout, or settled with an admin.
+    commission: {
+      owed: { type: Number, default: 0, min: 0 },
+      totalCharged: { type: Number, default: 0 },
+      totalDeducted: { type: Number, default: 0 },
+      totalSettledManually: { type: Number, default: 0 },
+      totalPaidByRider: { type: Number, default: 0 },
+      lastChargedAt: Date,
+      lastDeductedAt: Date
+    },
+
     // Emergency Contact - Optional
     emergencyContact: {
       name: String,
@@ -323,6 +337,41 @@ const DriverSchema = new mongoose.Schema(
     preferredAreas: [{
       type: String
     }],
+
+    // Rider's own working preferences (services/rider/schedule.service.js).
+    // Times are Nigeria time (Africa/Lagos), "HH:mm". A shift whose end is
+    // before its start runs past midnight.
+    work: {
+      schedule: [{
+        _id: false,
+        day: { type: Number, min: 0, max: 6 }, // 0 = Sunday
+        start: String,
+        end: String
+      }],
+      shiftReminders: { type: Boolean, default: true },
+      autoOfflineAtShiftEnd: { type: Boolean, default: false },
+      lastShiftReminderAt: Date,
+      preferredZones: [{
+        _id: false,
+        name: String,
+        lat: Number,
+        lng: Number,
+        radiusKm: Number
+      }],
+      // Only offer jobs whose pickup is inside a preferred zone.
+      onlyPreferredZones: { type: Boolean, default: false },
+      // Paused riders stay online but get no new offers until this time.
+      pausedUntil: { type: Date, default: null },
+      pauseReason: String,
+      goals: {
+        daily: { type: Number, default: 0 },
+        weekly: { type: Number, default: 0 }
+      }
+    },
+
+    // Rider referral programme (services/rider/incentives.service.js).
+    referralCode: { type: String, unique: true, sparse: true, uppercase: true, trim: true },
+    referredBy: { type: mongoose.Schema.Types.ObjectId, ref: "Driver", default: null },
 
     languages: [{
       type: String,
@@ -489,6 +538,11 @@ DriverSchema.pre('save', async function() {
   if (this.isModified('isOnline') && this.isOnline) {
     this.lastOnlineAt = new Date();
   }
+  // Going online or offline ends any break.
+  if (this.isModified('isOnline') && this.work?.pausedUntil) {
+    this.set('work.pausedUntil', null);
+    this.set('work.pauseReason', null);
+  }
 
   // Normalize strings
   if (this.licenseNumber) {
@@ -544,28 +598,25 @@ DriverSchema.methods.goOffline = async function() {
   await this.save();
 };
 
-// Update rating
-DriverSchema.methods.addRating = async function(ratingValue) {
-  if (ratingValue < 1 || ratingValue > 5) {
+// Update rating. Pass { save: false, session } to save it yourself (e.g. in a transaction).
+DriverSchema.methods.applyRating = function(ratingValue) {
+  ratingValue = Number(ratingValue);
+  if (!Number.isFinite(ratingValue) || ratingValue < 1 || ratingValue > 5) {
     throw new Error('Rating must be between 1 and 5');
   }
-  
-  // Update breakdown
-  this.rating.breakdown[ratingValue] += 1;
-  
-  // Update total ratings
-  this.rating.totalRatings += 1;
-  
-  // Calculate new average
-  const totalPoints = 
-    (this.rating.breakdown[5] * 5) +
-    (this.rating.breakdown[4] * 4) +
-    (this.rating.breakdown[3] * 3) +
-    (this.rating.breakdown[2] * 2) +
-    (this.rating.breakdown[1] * 1);
-  
-  this.rating.average = (totalPoints / this.rating.totalRatings).toFixed(2);
-  
+  const star = Math.round(ratingValue);
+  const r = this.rating;
+  r.breakdown[star] = (r.breakdown[star] || 0) + 1;
+  // Running average over the actual values given (supports half stars).
+  const prevTotal = r.totalRatings || 0;
+  const prevAvg = prevTotal > 0 ? r.average : 0;
+  r.totalRatings = prevTotal + 1;
+  r.average = Math.round(((prevAvg * prevTotal + ratingValue) / r.totalRatings) * 100) / 100;
+  return this.rating;
+};
+
+DriverSchema.methods.addRating = async function(ratingValue) {
+  this.applyRating(ratingValue);
   await this.save();
   return this.rating;
 };
@@ -690,6 +741,16 @@ DriverSchema.statics.getOnlineCount = async function(companyId = null) {
   
   return this.countDocuments(query);
 };
+
+// A deleted rider's KYC selfies go with them.
+DriverSchema.post("findOneAndDelete", async function (doc) {
+  if (!doc || !mongoose.models.KycFile) return;
+  try {
+    await mongoose.models.KycFile.deleteMany({ driverId: doc._id }).session(this.getOptions().session || null);
+  } catch (e) {
+    console.error("KYC file cleanup failed:", e.message);
+  }
+});
 
 const Driver = mongoose.model("Driver", DriverSchema);
 export default Driver;

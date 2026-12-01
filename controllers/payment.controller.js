@@ -22,7 +22,21 @@ import mongoose from "mongoose";
 import crypto from "crypto";
 
 const IS_PRODUCTION = process.env.NODE_ENV === "production";
+
+/** Did the gateway confirm the full amount, in naira? */
+const paidInFull = (payment, gatewayData) => {
+  if (!gatewayData) return false;
+  const amount = Number(gatewayData.amount);
+  const currency = String(gatewayData.currency || "NGN").toUpperCase();
+  return Number.isFinite(amount) && amount >= Math.round(payment.amount) && currency === "NGN";
+};
 const PLATFORM_FEE_PCT = parseFloat(process.env.PLATFORM_FEE_PERCENTAGE) || 10;
+import { splitAmount, payoutPayment } from "../services/payments/payout.service.js";
+import { recordCashCommission, recordCashDelivery } from "../services/payments/commission.service.js";
+import { markRefundPending } from "../services/payments/refund.service.js";
+import Ride from "../models/ride.model.js";
+import { findCompanyAdminUser } from "../utils/companyUser.js";
+import { periodRange, getRiderEarnings } from "../services/payments/earnings.service.js";
 
 /**
  * MOBILE-FIRST PAYMENT FLOW
@@ -33,6 +47,30 @@ const PLATFORM_FEE_PCT = parseFloat(process.env.PLATFORM_FEE_PERCENTAGE) || 10;
  * - Consistent response format
  * - Clear next-step instructions for mobile UX
  */
+
+/**
+ * Riderr's own bank account for manual transfers (used only when Flutterwave
+ * can't create a one-off account). Returns null unless PLATFORM_BANK_NAME,
+ * PLATFORM_ACCOUNT_NUMBER and PLATFORM_ACCOUNT_NAME are all set to a real
+ * account, so customers are never shown a placeholder account to pay into.
+ */
+const PLACEHOLDER_ACCOUNTS = new Set(["1012345678", "0123456789", "1234567890", "0000000000"]);
+export function platformBankAccount() {
+  const accountNumber = String(process.env.PLATFORM_ACCOUNT_NUMBER || "").trim();
+  const bankName = String(process.env.PLATFORM_BANK_NAME || "").trim();
+  const accountName = String(process.env.PLATFORM_ACCOUNT_NAME || "").trim();
+  if (!/^\d{10}$/.test(accountNumber) || PLACEHOLDER_ACCOUNTS.has(accountNumber) || !bankName || !accountName) {
+    return null;
+  }
+  return { bankName, accountNumber, accountName };
+}
+
+function transferUnavailableError() {
+  const e = new Error("Bank transfer is unavailable right now. Please pay by card or try again shortly.");
+  e.code = "TRANSFER_UNAVAILABLE";
+  e.status = 503;
+  return e;
+}
 
 /**
  * Helper: Generate bank transfer details with priority handling
@@ -92,33 +130,16 @@ async function generateBankTransferDetails(
       console.warn(" Dedicated account failed:", err.message);
     }
 
-    // Priority 2: Use company bank account
-    if (!bankDetails && delivery.companyId?.bankAccount?.accountNumber) {
-      console.log(" Using company bank account");
-      bankDetails = {
-        type: "company_account",
-        bankName: delivery.companyId.bankAccount.bankName || "Company Bank",
-        accountNumber: delivery.companyId.bankAccount.accountNumber,
-        accountName:
-          delivery.companyId.bankAccount.accountName || delivery.companyId.name,
-        reference: reference,
-        amount: amount,
-        formatted: `${amount.toLocaleString()}`,
-        narration: `Riderr-${reference}`,
-        expiresAt: new Date(Date.now() + 24 * 60 * 60 * 1000),
-      };
-      paymentMethod = "company_bank_transfer";
-      priority = "medium";
-    }
-
-    // Priority 3: Use platform account (always succeeds)
+    // Fallback: Riderr's own account, confirmed manually by the team.
+    // (Customers are never sent to the company's account: that skipped
+    // Riderr's commission, and the company was then paid again at settlement.)
     if (!bankDetails) {
+      const platform = platformBankAccount();
+      if (!platform) throw transferUnavailableError();
       console.log(" Using platform fallback account");
       bankDetails = {
         type: "platform_account",
-        bankName: process.env.PLATFORM_BANK_NAME || "Zenith Bank",
-        accountNumber: process.env.PLATFORM_ACCOUNT_NUMBER || "1012345678",
-        accountName: process.env.PLATFORM_ACCOUNT_NAME || "RIDERR TECHNOLOGIES LTD",
+        ...platform,
         reference: reference,
         amount: amount,
         formatted: `${amount.toLocaleString()}`,
@@ -251,10 +272,10 @@ export const initializeDeliveryPayment = async (req, res) => {
           data: formatTransferResponse(existingPayment, delivery),
         });
       } catch (err) {
-        return res.status(500).json({
+        return res.status(err.status || 500).json({
           success: false,
           message: err.message || "Failed to generate bank transfer details",
-          code: "TRANSFER_INIT_ERROR",
+          code: err.code || "TRANSFER_INIT_ERROR",
         });
       }
     }
@@ -369,10 +390,10 @@ async function handleTransferInitialization(
     });
   } catch (error) {
     console.error(" Transfer initialization error:", error);
-    return res.status(500).json({
+    return res.status(error.status || 500).json({
       success: false,
       message: error.message || "Failed to generate transfer details",
-      code: "TRANSFER_INIT_ERROR",
+      code: error.code || "TRANSFER_INIT_ERROR",
       fallback: "Please try card payment instead",
       error: IS_PRODUCTION ? undefined : error.message,
     });
@@ -724,7 +745,8 @@ export const chargeCard = async (req, res) => {
           pin: cardDetails.pin || null,
         },
         metadata: {
-          deliveryId: payment.deliveryId.toString(),
+          deliveryId: payment.deliveryId ? payment.deliveryId.toString() : undefined,
+          rideId: payment.rideId ? payment.rideId.toString() : undefined,
           customerId: customer._id.toString(),
           reference: reference,
           environment: IS_PRODUCTION ? "production" : "development",
@@ -979,24 +1001,59 @@ export const verifyBankTransferManually = async (req, res) => {
 export const initiateBankTransfer = async (req, res) => {
   try {
     const customer = req.user;
-    const { deliveryId } = req.body;
+    const { deliveryId, rideId } = req.body;
 
-    // Find delivery
-    const delivery = await Delivery.findOne({
-      _id: deliveryId,
-      customerId: customer._id,
-    });
+    // Works for a delivery ({ deliveryId }) or a ride ({ rideId }).
+    let delivery = null;
+    let ride = null;
+    let amount, platformFee, companyAmount;
 
-    if (!delivery) {
-      return res.status(404).json({
-        success: false,
-        message: "Delivery not found",
+    if (rideId) {
+      ride = await Ride.findOne({ _id: rideId, customerId: customer._id });
+      if (!ride) {
+        return res.status(404).json({ success: false, message: "Ride not found" });
+      }
+      if (ride.status !== "searching" || ride.payment?.method !== "bank_transfer") {
+        return res.status(400).json({ success: false, message: "This ride isn't waiting for a bank transfer" });
+      }
+      if (ride.payment?.status === "paid") {
+        return res.status(400).json({ success: false, message: "This ride is already paid" });
+      }
+      // Reuse the transfer details if they were already generated.
+      const existing = await Payment.findOne({ rideId: ride._id, status: { $in: ["pending", "processing"] } });
+      if (existing?.metadata?.bankTransferDetails) {
+        return res.status(200).json({
+          success: true,
+          message: "Bank transfer details",
+          data: {
+            paymentId: existing._id,
+            reference: existing.paystackReference,
+            amount: existing.amount,
+            bankDetails: existing.metadata.bankTransferDetails,
+            transferType: existing.metadata.transferType,
+            polling: { url: `/api/payments/status/${existing.paystackReference}`, intervalSeconds: 5, timeoutMinutes: 30 },
+          },
+        });
+      }
+      amount = ride.estimatedFare;
+      ({ platformFee, companyAmount } = splitAmount(amount, "ride"));
+    } else {
+      delivery = await Delivery.findOne({
+        _id: deliveryId,
+        customerId: customer._id,
       });
-    }
 
-    const amount = delivery.fare.totalFare;
-    const platformFee = Math.round((amount * PLATFORM_FEE_PCT) / 100);
-    const companyAmount = amount - platformFee;
+      if (!delivery) {
+        return res.status(404).json({
+          success: false,
+          message: "Delivery not found",
+        });
+      }
+
+      amount = delivery.fare.totalFare;
+      platformFee = Math.round((amount * PLATFORM_FEE_PCT) / 100);
+      companyAmount = amount - platformFee;
+    }
 
     const reference = `RIDERR-${Date.now()}-${crypto.randomBytes(4).toString("hex").toUpperCase()}`;
 
@@ -1034,10 +1091,16 @@ export const initiateBankTransfer = async (req, res) => {
       }
     } catch (vaError) {
       console.warn(" Virtual account failed, using manual method:", vaError.message);
+      const platform = platformBankAccount();
+      if (!platform) {
+        return res.status(503).json({
+          success: false,
+          code: "TRANSFER_UNAVAILABLE",
+          message: "Bank transfer is unavailable right now. Please pay by card or try again shortly.",
+        });
+      }
       bankDetails = {
-        bankName: process.env.PLATFORM_BANK_NAME || process.env.FALLBACK_BANK_NAME || "Zenith Bank",
-        accountNumber: process.env.PLATFORM_ACCOUNT_NUMBER || process.env.FALLBACK_ACCOUNT_NUMBER || "1012345678",
-        accountName: process.env.PLATFORM_ACCOUNT_NAME || process.env.FALLBACK_ACCOUNT_NAME || "RIDERR NIG LTD",
+        ...platform,
         reference: reference,
         amount: amount,
         type: "manual_transfer",
@@ -1054,7 +1117,7 @@ export const initiateBankTransfer = async (req, res) => {
 
     // Create payment record
     const payment = new Payment({
-      deliveryId: delivery._id,
+      ...(ride ? { rideId: ride._id } : { deliveryId: delivery._id }),
       customerId: customer._id,
       amount: amount,
       currency: "NGN",
@@ -1080,12 +1143,16 @@ export const initiateBankTransfer = async (req, res) => {
 
     await payment.save();
 
-    delivery.payment.status = "pending_payment";
-    delivery.payment.reference = reference;
-    await delivery.save();
+    if (ride) {
+      await Ride.updateOne({ _id: ride._id }, { $set: { "payment.reference": reference } });
+    } else {
+      delivery.payment.status = "pending_payment";
+      delivery.payment.reference = reference;
+      await delivery.save();
+    }
 
     console.log(
-      ` Bank transfer initiated (${bankDetails.type}) for delivery ${deliveryId}`,
+      ` Bank transfer initiated (${bankDetails.type}) for ${ride ? `ride ${rideId}` : `delivery ${deliveryId}`}`,
     );
 
     res.status(200).json({
@@ -1099,8 +1166,8 @@ export const initiateBankTransfer = async (req, res) => {
         transferType: bankDetails.type,
         paymentBreakdown: {
           totalAmount: `${amount.toLocaleString()}`,
-          platformFee: `${platformFee.toLocaleString()} (10%)`,
-          companyReceives: `${companyAmount.toLocaleString()} (90%)`,
+          platformFee: `${platformFee.toLocaleString()}`,
+          companyReceives: `${companyAmount.toLocaleString()}`,
           escrowStatus: "Payment held securely until delivery completion",
         },
         nextSteps: [
@@ -1214,6 +1281,23 @@ export const verifyDeliveryPayment = async (req, res) => {
           status: paymentData.status,
           message: paymentData.gateway_response,
         },
+      });
+    }
+
+    // The gateway says paid: make sure it was the full amount.
+    if (!paidInFull(payment, paymentData)) {
+      payment.metadata = {
+        ...payment.metadata,
+        amountMismatch: { expected: payment.amount, received: paymentData.amount, currency: paymentData.currency, at: new Date() },
+      };
+      payment.markModified("metadata");
+      await payment.save({ session });
+      await session.commitTransaction();
+      session.endSession();
+      return res.status(400).json({
+        success: false,
+        code: "AMOUNT_MISMATCH",
+        message: `We received ${paymentData.amount} but ${payment.amount} was due. Please contact support.`,
       });
     }
 
@@ -1361,6 +1445,13 @@ export const completeAndSettlePayment = async (req, res) => {
       });
     }
 
+    // Cash deliveries completed before cash was recorded at drop-off: record
+    // the collected cash (and the rider's commission) now.
+    if (delivery.payment?.method === "cash" && delivery.driverId) {
+      const hasCash = await Payment.exists({ deliveryId: delivery._id, paymentMethod: "cash", status: "successful" }).session(session);
+      if (!hasCash) await recordCashDelivery(delivery, delivery.driverId, { session });
+    }
+
     // Find payment
     const payment = await Payment.findOne({
       deliveryId: delivery._id,
@@ -1382,8 +1473,14 @@ export const completeAndSettlePayment = async (req, res) => {
       });
     }
 
-    // Check if already settled
-    if (payment.escrowDetails?.settledToCompany) {
+    if (payment.paymentMethod === "cash" && payment.metadata?.customerVerified) {
+      await session.abortTransaction();
+      session.endSession();
+      return res.status(400).json({ success: false, message: "This delivery has already been verified" });
+    }
+
+    // Check if already settled (or a payout is already in progress)
+    if (payment.escrowDetails?.settledToCompany || ["processing", "paid"].includes(payment.metadata?.payoutStatus)) {
       await session.abortTransaction();
       session.endSession();
       return res.status(400).json({
@@ -1408,6 +1505,9 @@ export const completeAndSettlePayment = async (req, res) => {
     if (!payment.companyId && delivery.companyId) {
       payment.companyId = delivery.companyId._id;
     }
+    if (!payment.driverId && delivery.driverId) {
+      payment.driverId = delivery.driverId._id || delivery.driverId;
+    }
 
     await payment.save({ session });
 
@@ -1419,195 +1519,155 @@ export const completeAndSettlePayment = async (req, res) => {
     delivery.payment.status = "completed";
     await delivery.save({ session });
 
-    // 
-    // AUTOMATIC SETTLEMENT - This is where money moves!
-    // 
-    console.log(
-      " [SETTLEMENT] Initiating automatic transfer to company...",
-    );
+    const riderId = delivery.driverId?._id || delivery.driverId;
 
-    const settlementResult = await settlePaymentToCompany(
-      payment,
-      delivery.companyId,
-    );
-
-    if (settlementResult.success) {
-      //  Transfer successful - update payment record
-      payment.escrowDetails.settledToCompany = true;
-      payment.escrowDetails.settlementDate = new Date();
-      payment.escrowDetails.paystackTransferId = settlementResult.transferId;
-
-      payment.metadata = {
-        ...payment.metadata,
-        settlementStatus: settlementResult.status, // 'success', 'pending', 'failed'
-        settlementReference: settlementResult.transferReference,
-        settledAt: settlementResult.settledAt,
-      };
-      payment.markModified("metadata");
-
-      // Add to audit log
-      payment.auditLog.push({
-        action: "settled_to_company",
-        timestamp: new Date(),
-        details: {
-          transferId: settlementResult.transferId,
-          amount: payment.companyAmount,
-          status: settlementResult.status,
-        },
-      });
-
-      await payment.save({ session });
-
-      // Update company stats
-      if (delivery.companyId) {
-        const company = await Company.findById(delivery.companyId._id).session(
-          session,
+    // Cash delivery: the rider already has the money. Nothing to transfer;
+    // record Riderr's commission as owed by the rider instead (it comes out
+    // of their next in-app payout).
+    if (payment.paymentMethod === "cash") {
+      const commission = riderId
+        ? await recordCashCommission(payment._id, riderId, "delivery", { session })
+        : { charged: false };
+      if (riderId) {
+        await Driver.updateOne(
+          { _id: riderId },
+          { $inc: { totalDeliveries: 1 }, $set: { lastDeliveryDate: new Date() } },
+          { session },
         );
-        if (company) {
-          company.totalEarnings =
-            (company.totalEarnings || 0) + payment.companyAmount;
-          company.totalDeliveries = (company.totalDeliveries || 0) + 1;
-          company.lastPaymentReceived = new Date();
-          await company.save({ session });
-        }
       }
-
-      // Update driver stats
-      if (delivery.driverId) {
-        const driver = await Driver.findById(delivery.driverId._id).session(
-          session,
-        );
-        if (driver) {
-          driver.totalDeliveries = (driver.totalDeliveries || 0) + 1;
-          driver.lastDeliveryDate = new Date();
-          await driver.save({ session });
-        }
-      }
-
       await session.commitTransaction();
       session.endSession();
-
-      console.log(` [SETTLEMENT COMPLETE] Transfer successful!`);
-      console.log(`   Transfer ID: ${settlementResult.transferId}`);
-      console.log(`   Amount: ${payment.companyAmount.toLocaleString()}`);
-      console.log(`   Status: ${settlementResult.status}`);
-
-      // Notify company
-      try {
-        if (delivery.companyId) {
-          await sendNotification({
-            userId:
-              delivery.companyId.userId ||
-              delivery.companyId.ownerId ||
-              delivery.companyId.owner,
-            title: " Payment Received",
-            message: `${payment.companyAmount.toLocaleString()} has been transferred to your bank account for delivery #${delivery.referenceId}`,
-            data: {
-              type: "payment_settled",
-              deliveryId: delivery._id,
-              paymentId: payment._id,
-              amount: payment.companyAmount,
-              transferId: settlementResult.transferId,
-            },
-          });
-        }
-      } catch (notificationError) {
-        console.error(
-          " Notification error (non-critical):",
-          notificationError,
-        );
-      }
-
-      // Notify driver
-      try {
-        if (delivery.driverId) {
-          const driver = await Driver.findById(delivery.driverId._id).populate(
-            "userId",
-          );
-          if (driver && driver.userId) {
-            await sendNotification({
-              userId: driver.userId._id,
-              title: " Delivery Completed & Payment Settled",
-              message: `Delivery completed! Company received payment for delivery #${delivery.referenceId}`,
-              data: {
-                type: "delivery_completed",
-                deliveryId: delivery._id,
-              },
-            });
-          }
-        }
-      } catch (notificationError) {
-        console.error(
-          " Notification error (non-critical):",
-          notificationError,
-        );
-      }
-
+      const owedNow = riderId ? (await Driver.findById(riderId).select("commission").lean())?.commission?.owed : 0;
       return res.status(200).json({
         success: true,
-        message: "Delivery verified and payment settled successfully!",
+        message: "Delivery verified",
         data: {
           deliveryId: delivery._id,
           paymentId: payment._id,
           status: "completed",
-          review: review,
+          review,
           settlement: {
-            success: true,
-            companyReceived: `${payment.companyAmount.toLocaleString()}`,
-            platformFee: `${payment.platformFee.toLocaleString()}`,
-            settledAt: payment.escrowDetails.settlementDate,
-            transferId: settlementResult.transferId,
-            transferStatus: settlementResult.status,
-            settled: payment.escrowDetails.settledToCompany,
-          },
-        },
-      });
-    } else {
-      //  Transfer failed - rollback and notify
-      await session.abortTransaction();
-      session.endSession();
-
-      console.error(" [SETTLEMENT FAILED]", settlementResult.error);
-
-      // Update payment with failure info (don't mark as settled)
-      payment.metadata = {
-        ...payment.metadata,
-        settlementAttempted: true,
-        settlementFailedAt: new Date(),
-        settlementError: settlementResult.error,
-        requiresManualSettlement: true,
-      };
-      payment.markModified("metadata");
-
-      payment.auditLog.push({
-        action: "settlement_failed",
-        timestamp: new Date(),
-        details: {
-          error: settlementResult.error,
-          amount: payment.companyAmount,
-        },
-      });
-
-      await payment.save();
-
-      return res.status(500).json({
-        success: false,
-        message: "Delivery verified but automatic settlement failed",
-        error: settlementResult.error,
-        data: {
-          deliveryId: delivery._id,
-          paymentId: payment._id,
-          deliveryStatus: "completed",
-          review: review,
-          settlement: {
-            success: false,
-            error: settlementResult.error,
-            companyAmount: payment.companyAmount,
-            requiresAction: "Contact support to complete manual settlement",
+            method: "cash",
+            commissionOwed: commission.commission ?? payment.metadata?.commissionOwed ?? 0,
+            riderTotalOwed: owedNow || 0,
+            message: "Paid in cash. Riderr's commission will be deducted from the rider's next in-app payout.",
           },
         },
       });
     }
+
+    // Commit the verification BEFORE any money moves. The payout below claims
+    // the payment atomically (payoutPayment), so the money can only be sent
+    // once: if anything fails after the transfer, the payment stays marked
+    // as being paid out and is never sent again. If the transfer itself
+    // fails, the payout is marked failed and can be retried
+    // (POST /api/admin/payouts/:paymentId/retry, or automatically when an
+    // individual rider adds their bank account).
+    await session.commitTransaction();
+    session.endSession();
+
+    if (riderId) {
+      await Driver.updateOne(
+        { _id: riderId },
+        { $inc: { totalDeliveries: 1 }, $set: { lastDeliveryDate: new Date() } },
+      ).catch((e) => console.error(" Driver stats update failed:", e.message));
+    }
+
+    // Pays the delivery's company, or the individual rider's own account,
+    // after deducting any cash commission the rider owes.
+    const companyId = delivery.companyId?._id || delivery.companyId || null;
+    const payout = await payoutPayment(payment._id, riderId, { companyId });
+
+    if (!payout.success) {
+      console.error(" [SETTLEMENT FAILED]", payout.error);
+      return res.status(200).json({
+        success: true,
+        message: "Delivery verified. The payout to the rider will be completed shortly.",
+        data: {
+          deliveryId: delivery._id,
+          paymentId: payment._id,
+          status: "completed",
+          review,
+          settlement: {
+            success: false,
+            status: "pending",
+            error: payout.error,
+            requiresAction: payout.requiresAction || null,
+          },
+        },
+      });
+    }
+
+    if (companyId) {
+      await Company.updateOne(
+        { _id: companyId },
+        { $inc: { totalEarnings: payment.companyAmount, totalDeliveries: 1 }, $set: { lastPaymentReceived: new Date() } },
+      ).catch((e) => console.error(" Company stats update failed:", e.message));
+    }
+
+    const transferAmount = payout.amount;
+    const commissionDeducted = payout.commissionDeducted || 0;
+
+    // Notify company
+    try {
+      const companyUser = delivery.companyId ? await findCompanyAdminUser(delivery.companyId) : null;
+      if (companyUser) {
+        await sendNotification({
+          userId: companyUser._id,
+          title: " Payment Received",
+          message: `${transferAmount.toLocaleString()} has been transferred to your bank account for delivery #${delivery.referenceId}${commissionDeducted ? ` (${commissionDeducted.toLocaleString()} cash commission deducted)` : ""}`,
+          data: {
+            type: "payment_settled",
+            deliveryId: delivery._id,
+            paymentId: payment._id,
+            amount: transferAmount,
+            transferId: payout.transferId,
+          },
+        });
+      }
+    } catch (notificationError) {
+      console.error(" Notification error (non-critical):", notificationError);
+    }
+
+    // Notify driver
+    try {
+      if (riderId) {
+        const driver = await Driver.findById(riderId).populate("userId");
+        if (driver && driver.userId) {
+          await sendNotification({
+            userId: driver.userId._id,
+            title: " Delivery Completed & Payment Settled",
+            message: companyId
+              ? `Delivery completed! Company received payment for delivery #${delivery.referenceId}`
+              : `Delivery completed! ${transferAmount.toLocaleString()} has been sent to your bank account${commissionDeducted ? ` (${commissionDeducted.toLocaleString()} cash commission deducted)` : ""}.`,
+            data: { type: "delivery_completed", deliveryId: delivery._id },
+          });
+        }
+      }
+    } catch (notificationError) {
+      console.error(" Notification error (non-critical):", notificationError);
+    }
+
+    return res.status(200).json({
+      success: true,
+      message: "Delivery verified and payment settled successfully!",
+      data: {
+        deliveryId: delivery._id,
+        paymentId: payment._id,
+        status: "completed",
+        review: review,
+        settlement: {
+          success: true,
+          companyReceived: `${transferAmount.toLocaleString()}`,
+          commissionDeducted,
+          platformFee: `${payment.platformFee.toLocaleString()}`,
+          settledAt: payout.settledAt,
+          transferId: payout.transferId,
+          transferStatus: payout.status,
+          settled: true,
+        },
+      },
+    });
   } catch (error) {
     if (session.inTransaction()) {
       await session.abortTransaction();
@@ -1623,188 +1683,6 @@ export const completeAndSettlePayment = async (req, res) => {
   }
 };
 
-async function settlePaymentToCompany(payment, company) {
-  try {
-    console.log(
-      ` [SETTLEMENT] Starting settlement for payment ${payment._id}`,
-    );
-    console.log(`   Amount: ${payment.companyAmount.toLocaleString()}`);
-    console.log(`   Company: ${company.name}`);
-
-    // 
-    // STEP 1: Validate company has account number (that's all we need!)
-    // 
-    if (!company.bankAccount?.accountNumber) {
-      console.error(" Company account number not configured");
-      return {
-        success: false,
-        error: "Company account number not configured",
-        requiresAction: "company_add_account_number",
-      };
-    }
-
-    if (!company.bankAccount?.accountName) {
-      console.error(" Company account name not configured");
-      return {
-        success: false,
-        error: "Company account name not configured",
-        requiresAction: "company_add_account_name",
-      };
-    }
-
-    if (!company.bankAccount?.bankCode) {
-      return {
-        success: false,
-        error:
-          "Company bank code not configured. Company must update bank details with their bank code.",
-        requiresAction: "company_add_bank_code",
-      };
-    }
-
-    console.log(` Account found: ${company.bankAccount.accountNumber}`);
-    console.log(`   Name: ${company.bankAccount.accountName}`);
-
-    // 
-    // STEP 2 & 3: Create recipient (Paystack) or transfer directly (Flutterwave)
-    // 
-    const transferReference = `SETTLE-${payment.paystackReference}-${Date.now()}`;
-    const provider = getGatewayProvider();
-
-    if (provider === "flutterwave") {
-      // Flutterwave: transfer directly using account details (no recipient code)
-      console.log(
-        ` Initiating Flutterwave transfer of ${payment.companyAmount.toLocaleString()}...`,
-      );
-
-      const transferResult = await initiateTransfer({
-        accountBank: company.bankAccount.bankCode,
-        accountNumber: company.bankAccount.accountNumber,
-        amount: payment.companyAmount,
-        beneficiaryName: company.bankAccount.accountName,
-        reference: transferReference,
-        reason: `Settlement for delivery ${payment.deliveryId}`,
-      });
-
-      if (!transferResult.success) {
-        console.error(
-          " Flutterwave transfer failed:",
-          transferResult.message,
-        );
-        return {
-          success: false,
-          error: transferResult.message,
-          flutterwaveError: transferResult.error,
-        };
-      }
-
-      console.log(` Flutterwave transfer successful!`);
-      return {
-        success: true,
-        transferId: transferResult.data.transferCode,
-        transferReference: transferResult.data.reference,
-        amount: payment.companyAmount,
-        settledAt: new Date(),
-        status: transferResult.data.status,
-      };
-    }
-
-    // Paystack: create recipient then transfer
-    if (!company.paystackRecipientCode) {
-      console.log(" Creating Paystack recipient (bank auto-detected)...");
-
-      const recipientResult = await createTransferRecipient({
-        accountName: company.bankAccount.accountName,
-        accountNumber: company.bankAccount.accountNumber,
-        bankCode: company.bankAccount.bankCode,
-        companyId: company._id.toString(),
-      });
-
-      if (!recipientResult.success) {
-        console.error(
-          " Failed to create recipient:",
-          recipientResult.message,
-        );
-        return {
-          success: false,
-          error: recipientResult.message,
-          paystackError: recipientResult.error,
-        };
-      }
-
-      // Save recipient code AND the bank info Paystack detected
-      company.paystackRecipientCode = recipientResult.data.recipientCode;
-
-      // Update bank details with what Paystack detected
-      company.bankAccount.bankName = recipientResult.data.bankName;
-      company.bankAccount.bankCode = recipientResult.data.bankCode;
-      company.bankAccount.verified = true;
-      company.bankAccount.verifiedAt = new Date();
-
-      await company.save();
-
-      console.log(
-        ` Recipient created: ${recipientResult.data.recipientCode}`,
-      );
-      console.log(
-        `   Bank detected by Paystack: ${recipientResult.data.bankName}`,
-      );
-    } else {
-      console.log(
-        ` Using existing recipient: ${company.paystackRecipientCode}`,
-      );
-    }
-
-    // 
-    // STEP 3: Initiate Paystack transfer
-    // 
-    console.log(
-      ` Initiating Paystack transfer of ${payment.companyAmount.toLocaleString()}...`,
-    );
-
-    const transferResult = await initiateTransfer({
-      amount: payment.companyAmount,
-      recipientCode: company.paystackRecipientCode,
-      reference: transferReference,
-      reason: `Settlement for delivery ${payment.deliveryId}`,
-    });
-
-    if (!transferResult.success) {
-      console.error(" Transfer failed:", transferResult.message);
-
-      // If "Recipient not found", clear recipient code so it recreates next time
-      if (transferResult.message?.includes("Recipient not found")) {
-        console.log(" Clearing invalid recipient code...");
-        company.paystackRecipientCode = null;
-        await company.save();
-      }
-
-      return {
-        success: false,
-        error: transferResult.message,
-        paystackError: transferResult.error,
-      };
-    }
-
-    console.log(` Transfer successful!`);
-    console.log(`   Transfer Code: ${transferResult.data.transferCode}`);
-    console.log(`   Status: ${transferResult.data.status}`);
-
-    return {
-      success: true,
-      transferId: transferResult.data.transferCode,
-      transferReference: transferResult.data.reference,
-      amount: payment.companyAmount,
-      settledAt: new Date(),
-      status: transferResult.data.status,
-    };
-  } catch (error) {
-    console.error(" Settlement error:", error);
-    return {
-      success: false,
-      error: error.message,
-    };
-  }
-}
 
 /**
  * @desc    Mobile payment callback handler
@@ -2013,7 +1891,7 @@ export const checkPaymentStatus = async (req, res) => {
 
     const payment = await Payment.findOne({
       paystackReference: reference,
-    }).select("status amount paidAt failureReason deliveryId metadata");
+    }).select("status amount paidAt failureReason deliveryId rideId metadata");
 
     if (!payment) {
       return res.status(404).json({
@@ -2030,6 +1908,7 @@ export const checkPaymentStatus = async (req, res) => {
         paidAt: payment.paidAt,
         failureReason: payment.failureReason,
         deliveryId: payment.deliveryId,
+        rideId: payment.rideId,
         reference: reference,
         escrowStatus: payment.metadata?.escrowStatus || "pending",
       },
@@ -2074,6 +1953,25 @@ export const handlePaystackWebhook = async (req, res) => {
       const payment =
         (await Payment.findOne({ gatewayReference: txRef })) ||
         (await Payment.findOne({ paystackReference: txRef }));
+
+      // Don't trust the webhook body alone: ask Flutterwave for the
+      // transaction and check the full amount was paid (a bank transfer can
+      // be for less than the fare).
+      let verified = null;
+      if (payment && payment.status !== "successful") {
+        const v = await verifyPayment(txRef);
+        verified = v.success && v.data?.status === "success" ? v.data : null;
+        if (!paidInFull(payment, verified)) {
+          console.warn(` Webhook for ${txRef} not accepted: expected ${payment.amount}, verified ${verified?.amount ?? "none"}`);
+          payment.metadata = {
+            ...payment.metadata,
+            amountMismatch: { expected: payment.amount, received: verified?.amount ?? event.data?.amount ?? null, currency: verified?.currency, at: new Date() },
+          };
+          payment.markModified("metadata");
+          await payment.save();
+          return res.status(200).json({ success: true });
+        }
+      }
 
       if (payment && payment.status !== "successful") {
         payment.status = "successful";
@@ -2228,13 +2126,18 @@ export const getPaymentDetails = async (req, res) => {
       });
     }
 
+    // Only the payer, the rider on the job, its company, and admins. (Before,
+    // every rider could read every payment, and the company check used a
+    // role name that doesn't exist.)
     const isCustomer =
-      user._id.toString() === payment.customerId._id.toString();
-    const isDriver = user.role === "driver";
+      String(user._id) === String(payment.customerId?._id || payment.customerId || "");
+    const isDriver =
+      user.role === "driver" &&
+      String(payment.driverId?.userId?._id || payment.driverId?.userId || "") === String(user._id);
     const isCompanyOwner =
-      user.role === "company" &&
-      payment.companyId &&
-      payment.companyId.ownerId?.toString() === user._id.toString();
+      user.role === "company_admin" &&
+      !!payment.companyId &&
+      String(payment.companyId?._id || payment.companyId) === String(user.companyId);
     const isAdmin = user.role === "admin";
 
     if (!isCustomer && !isDriver && !isCompanyOwner && !isAdmin) {
@@ -2660,7 +2563,6 @@ export const getCompanySettlementDetails = async (req, res) => {
 
     // Get settlement transaction details
     const settlementDetails = {
-      transferId: payment.metadata?.settlementTransferId,
       status: payment.escrowDetails?.settledToCompany ? "settled" : "held",
       settledAt: payment.escrowDetails?.settlementDate,
       transferId: payment.escrowDetails?.paystackTransferId,
@@ -4127,9 +4029,7 @@ export const requestCashSettlement = async (req, res) => {
       const company = await Company.findById(payment.companyId);
       if (company) {
         // Find company owner/user to notify
-        const companyUser = await User.findOne({
-          $or: [{ _id: company.ownerId }, { email: company.email }],
-        });
+        const companyUser = await findCompanyAdminUser(company._id);
 
         if (companyUser) {
           await sendNotification({
@@ -4191,7 +4091,8 @@ export const markCashPaymentAsSettled = async (req, res) => {
       });
     }
 
-    const company = await Company.findOne({ ownerId: companyUser._id });
+    // Companies have no ownerId field: the admin user carries the companyId.
+    const company = companyUser.companyId ? await Company.findById(companyUser.companyId) : null;
     if (!company) {
       return res.status(404).json({
         success: false,
@@ -4308,188 +4209,34 @@ export const getDriverEarningsSummary = async (req, res) => {
       });
     }
 
-    const { period = "month" } = req.query;
-
-    // Calculate date ranges
-    const now = new Date();
-    let startDate;
-
-    switch (period) {
-      case "today":
-        startDate = new Date(now.setHours(0, 0, 0, 0));
-        break;
-      case "week":
-        startDate = new Date(now.setDate(now.getDate() - 7));
-        break;
-      case "month":
-        startDate = new Date(now.setMonth(now.getMonth() - 1));
-        break;
-      case "year":
-        startDate = new Date(now.setFullYear(now.getFullYear() - 1));
-        break;
-      default:
-        startDate = new Date(now.setMonth(now.getMonth() - 1));
-    }
-
-    // Get earnings data
-    const earningsData = await Payment.aggregate([
-      {
-        $match: {
-          driverId: driver._id,
-          status: "successful",
-          paidAt: { $gte: startDate },
-        },
-      },
-      {
-        $group: {
-          _id: null,
-          totalEarnings: { $sum: "$amount" },
-          totalDeliveries: { $sum: 1 },
-          cashEarnings: {
-            $sum: {
-              $cond: [{ $eq: ["$paymentMethod", "cash"] }, "$amount", 0],
-            },
-          },
-          cashDeliveries: {
-            $sum: {
-              $cond: [{ $eq: ["$paymentMethod", "cash"] }, 1, 0],
-            },
-          },
-          onlineEarnings: {
-            $sum: {
-              $cond: [{ $ne: ["$paymentMethod", "cash"] }, "$amount", 0],
-            },
-          },
-          onlineDeliveries: {
-            $sum: {
-              $cond: [{ $ne: ["$paymentMethod", "cash"] }, 1, 0],
-            },
-          },
-          pendingCashSettlements: {
-            $sum: {
-              $cond: [
-                {
-                  $and: [
-                    { $eq: ["$paymentMethod", "cash"] },
-                    { $ne: ["$metadata.isSettledToDriver", true] },
-                  ],
-                },
-                "$amount",
-                0,
-              ],
-            },
-          },
-          pendingCashCount: {
-            $sum: {
-              $cond: [
-                {
-                  $and: [
-                    { $eq: ["$paymentMethod", "cash"] },
-                    { $ne: ["$metadata.isSettledToDriver", true] },
-                  ],
-                },
-                1,
-                0,
-              ],
-            },
-          },
-        },
-      },
-    ]);
-
-    // Get daily earnings for chart
-    const dailyEarnings = await Payment.aggregate([
-      {
-        $match: {
-          driverId: driver._id,
-          status: "successful",
-          paidAt: {
-            $gte: new Date(Date.now() - 30 * 24 * 60 * 60 * 1000), // Last 30 days
-          },
-        },
-      },
-      {
-        $group: {
-          _id: {
-            $dateToString: {
-              format: "%Y-%m-%d",
-              date: "$paidAt",
-            },
-          },
-          earnings: { $sum: "$amount" },
-          deliveries: { $sum: 1 },
-          cashEarnings: {
-            $sum: {
-              $cond: [{ $eq: ["$paymentMethod", "cash"] }, "$amount", 0],
-            },
-          },
-          onlineEarnings: {
-            $sum: {
-              $cond: [{ $ne: ["$paymentMethod", "cash"] }, "$amount", 0],
-            },
-          },
-        },
-      },
-      { $sort: { _id: 1 } },
-    ]);
-
-    // Get top earning days
-    const topEarningDays = await Payment.aggregate([
-      {
-        $match: {
-          driverId: driver._id,
-          status: "successful",
-          paidAt: { $gte: startDate },
-        },
-      },
-      {
-        $group: {
-          _id: {
-            $dateToString: {
-              format: "%Y-%m-%d",
-              date: "$paidAt",
-            },
-          },
-          earnings: { $sum: "$amount" },
-          deliveries: { $sum: 1 },
-        },
-      },
-      { $sort: { earnings: -1 } },
-      { $limit: 5 },
-    ]);
-
-    const result = earningsData[0] || {
-      totalEarnings: 0,
-      totalDeliveries: 0,
-      cashEarnings: 0,
-      cashDeliveries: 0,
-      onlineEarnings: 0,
-      onlineDeliveries: 0,
-      pendingCashSettlements: 0,
-      pendingCashCount: 0,
-    };
+    // Same numbers as GET /api/driver/earnings: real payments, deliveries and
+    // rides, net of commission (services/payments/earnings.service.js).
+    const range = periodRange({ period: req.query.period || "month", startDate: req.query.startDate, endDate: req.query.endDate });
+    const e = await getRiderEarnings(driver, range);
+    const topEarningDays = [...e.daily]
+      .sort((x, y) => y.earnings - x.earnings)
+      .slice(0, 5)
+      .map((d) => ({ _id: d.date, earnings: d.earnings, deliveries: d.jobs }));
 
     res.status(200).json({
       success: true,
       message: "Earnings summary retrieved successfully",
       data: {
+        ...e,
+        // Older app versions read these.
         summary: {
-          ...result,
-          averageEarningsPerDelivery:
-            result.totalDeliveries > 0
-              ? result.totalEarnings / result.totalDeliveries
-              : 0,
-          settlementRate:
-            result.cashDeliveries > 0
-              ? ((result.cashDeliveries - result.pendingCashCount) /
-                  result.cashDeliveries) *
-                100
-              : 100,
+          totalEarnings: e.netEarnings,
+          totalDeliveries: e.jobs.total,
+          cashEarnings: e.cash.collected,
+          cashDeliveries: e.cash.jobs,
+          onlineEarnings: e.inApp.earned,
+          onlineDeliveries: e.inApp.jobs,
+          commissionOwed: e.commissionOwedNow,
+          averageEarningsPerDelivery: e.jobs.total ? Math.round((e.netEarnings / e.jobs.total) * 100) / 100 : 0,
         },
-        dailyEarnings,
+        dailyEarnings: e.daily.map((d) => ({ _id: d.date, earnings: d.earnings, deliveries: d.jobs, cashEarnings: d.cash, onlineEarnings: d.inApp })),
         topEarningDays,
-        period,
-        currency: "NGN",
+        period: range.period,
         driverInfo: {
           name: driverUser.name,
           phone: driverUser.phone,
@@ -4571,29 +4318,38 @@ export const getPaymentForDelivery = async (req, res) => {
  * @route   GET /api/payments/banks
  * @access  Public
  */
+// The bank list rarely changes: cache it for a day, and if Flutterwave is
+// unreachable, keep serving the last list we got.
+let bankListCache = { banks: null, at: 0 };
+const BANK_LIST_TTL_MS = 24 * 60 * 60 * 1000;
+
 export const getNigerianBanks = async (req, res) => {
   try {
-    console.log(" Fetching Nigerian banks from Paystack...");
+    let banks = bankListCache.banks && Date.now() - bankListCache.at < BANK_LIST_TTL_MS ? bankListCache.banks : null;
 
-    const result = await getBankList();
-
-    if (!result.success) {
-      return res.status(500).json({
-        success: false,
-        message: "Failed to fetch bank list",
-        error: result.message,
-      });
+    if (!banks) {
+      const result = await getBankList();
+      if (result.success && Array.isArray(result.data) && result.data.length) {
+        // Format for frontend dropdown
+        banks = result.data.map((bank) => ({
+          code: bank.code,
+          name: bank.name,
+          slug: bank.slug,
+          country: bank.country,
+          currency: bank.currency,
+          type: bank.type,
+        }));
+        bankListCache = { banks, at: Date.now() };
+      } else if (bankListCache.banks) {
+        banks = bankListCache.banks; // stale but usable
+      } else {
+        return res.status(503).json({
+          success: false,
+          message: "The bank list is unavailable right now. Please try again shortly.",
+          code: "BANK_LIST_UNAVAILABLE",
+        });
+      }
     }
-
-    // Format for frontend dropdown
-    const banks = result.data.map((bank) => ({
-      code: bank.code,
-      name: bank.name,
-      slug: bank.slug,
-      country: bank.country,
-      currency: bank.currency,
-      type: bank.type,
-    }));
 
     console.log(` Fetched ${banks.length} Nigerian banks`);
 
@@ -4981,6 +4737,7 @@ async function ensureCompanyBankCode(company) {
 export const refundPayment = async (
   paymentId,
   reason = "Delivery cancelled",
+  amountOverride = null, // refund less than the full amount (e.g. keep a cancellation fee)
 ) => {
   try {
     console.log(` [REFUND] Initiating refund for payment ${paymentId}`);
@@ -5026,6 +4783,28 @@ export const refundPayment = async (
       };
     }
 
+    // Refunds are processed manually by the Riderr team (see
+    // services/payments/refund.service.js). Set REFUND_MODE=auto to have
+    // Flutterwave refund automatically instead.
+    if (process.env.REFUND_MODE !== "auto") {
+      const pending = markRefundPending(payment, {
+        amount: amountOverride != null ? amountOverride : payment.amount,
+        cancellationFee: amountOverride != null ? Math.max(0, payment.amount - Math.round(amountOverride)) : 0,
+        reason,
+      });
+      if (pending.noRefundNeeded) {
+        return { success: true, noRefundNeeded: true, reason: "Nothing to refund" };
+      }
+      if (pending.alreadyRefunded) return { success: true, alreadyRefunded: true, amount: pending.amount };
+      if (pending.pending) await payment.save();
+      return {
+        success: true,
+        refundPending: true,
+        requiresManualRefund: true,
+        amount: pending.amount,
+      };
+    }
+
     //  Initiate Flutterwave refund
     try {
       // Need the flw_ref stored during payment for Flutterwave refunds
@@ -5037,9 +4816,15 @@ export const refundPayment = async (
         );
       }
 
+      const refundAmount =
+        amountOverride != null ? Math.max(0, Math.min(payment.amount, Math.round(amountOverride))) : payment.amount;
+      if (refundAmount === 0) {
+        return { success: true, noRefundNeeded: true, reason: "Nothing to refund" };
+      }
+
       const refundResult = await initiateRefund({
         flwRef,
-        amount: payment.amount,
+        amount: refundAmount,
         comments: reason,
       });
 
@@ -5047,7 +4832,7 @@ export const refundPayment = async (
         payment.refund = {
           status: "refunded",
           refundId: refundResult.data.refundId,
-          amount: payment.amount,
+          amount: refundAmount,
           refundedAt: new Date(),
           reason,
         };
@@ -5057,7 +4842,7 @@ export const refundPayment = async (
           timestamp: new Date(),
           details: {
             refundId: refundResult.data.refundId,
-            amount: payment.amount,
+            amount: refundAmount,
             reason,
           },
         });
@@ -5070,7 +4855,7 @@ export const refundPayment = async (
         return {
           success: true,
           refundId: refundResult.data.refundId,
-          amount: payment.amount,
+          amount: refundAmount,
           refundedAt: payment.refund.refundedAt,
         };
       } else {
@@ -5081,7 +4866,7 @@ export const refundPayment = async (
 
       payment.refund = {
         status: "pending",
-        amount: payment.amount,
+        amount: amountOverride != null ? Math.max(0, Math.min(payment.amount, Math.round(amountOverride))) : payment.amount,
         requestedAt: new Date(),
         reason,
         error: refundError.message,

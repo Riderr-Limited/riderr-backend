@@ -13,7 +13,8 @@ import Driver from "../../models/riders.models.js";
 import Guarantor from "../../models/guarantor.model.js";
 import VerificationServices from "../verification.services.js";
 import { sendNotification } from "../../utils/notification.js";
-import { encrypt, decrypt, hashIdentifier, generateToken, sha256 } from "../../utils/kycCrypto.js";
+import KycFile from "../../models/kycFile.model.js";
+import { encrypt, decrypt, encryptBuffer, decryptBuffer, hashIdentifier, generateToken, sha256 } from "../../utils/kycCrypto.js";
 import { getKycProvider, kycConfig } from "./index.js";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -151,8 +152,12 @@ export const getStatus = async (userId) => {
   const k = driver.kyc;
   const { requiredGuarantors, maxNinAttempts, maxFaceAttempts } = kycConfig();
 
+  // Individual riders are paid to their own account, so it's part of onboarding
+  // (it needs the NIN name, so it comes after the NIN check).
+  const hasBank = !!(driver.bankDetails?.accountNumber && driver.bankDetails?.verified);
+
   let nextStep = null;
-  if (k.status === "approved") nextStep = null;
+  if (k.status === "approved") nextStep = hasBank ? null : "add_bank_account";
   else if (k.status === "rejected") nextStep = "contact_support";
   else if (!["passed", "manual_review"].includes(k.nin.status)) nextStep = "submit_nin";
   else if (!["passed", "manual_review"].includes(k.face.status)) nextStep = "submit_selfie";
@@ -163,10 +168,11 @@ export const getStatus = async (userId) => {
     onboardingType: "individual",
     required: true,
     status: k.status,
-    canWork: driver.isKycCleared(),
+    canWork: driver.isKycCleared() && hasBank,
     nextStep,
     rejectionReason: k.status === "rejected" ? k.rejectionReason : undefined,
     checks: {
+      bankAccount: { status: hasBank ? "passed" : "not_started", endpoint: "/api/driver/bank-account" },
       nin: {
         status: k.nin.status,
         last4: k.nin.last4,
@@ -315,26 +321,36 @@ export const submitSelfie = async (user, file) => {
   const provider = getKycProvider();
   const result = await provider.matchSelfieToNin(nin, jpeg.toString("base64"));
 
-  const dir = path.join(PRIVATE_KYC_DIR, String(driver._id));
-  await fs.mkdir(dir, { recursive: true });
-  const filePath = path.join(dir, `selfie-${Date.now()}.jpg`);
-  await fs.writeFile(filePath, jpeg);
+  // Encrypted, in the database: the server's disk is wiped on every deploy.
+  const stored = await KycFile.create({
+    driverId: driver._id,
+    kind: "selfie",
+    contentType: "image/jpeg",
+    size: jpeg.length,
+    ...encryptBuffer(jpeg),
+  });
 
   k.face.attempts += 1;
-  k.face.selfiePath = path.relative(PRIVATE_KYC_DIR, filePath);
+  k.face.selfieFileId = stored._id;
+  k.face.selfiePath = undefined;
   k.face.livenessScore = result.livenessScore;
   k.face.matchScore = result.matchScore;
   k.face.providerRef = result.providerRef;
 
   let message;
-  if (!result.live) {
+  // live: true = passed, false = failed, null = the provider didn't check it.
+  if (result.live === false) {
     k.face.status = "failed";
     k.face.failureReason = "Liveness check failed. Take a live selfie, not a photo of a photo or screen.";
     message = k.face.failureReason;
-  } else if (result.match && (result.matchScore ?? 0) >= faceMatchThreshold) {
+  } else if (result.match && (result.matchScore ?? 0) >= faceMatchThreshold && result.live === true) {
     k.face.status = "passed";
     k.face.failureReason = undefined;
     k.face.verifiedAt = new Date();
+  } else if (result.match && (result.matchScore ?? 0) >= faceMatchThreshold) {
+    // Matches the NIN photo, but liveness wasn't checked automatically.
+    k.face.status = "manual_review";
+    k.face.failureReason = "Your selfie matches your NIN photo. A reviewer will confirm it's a live photo.";
   } else if (result.matchScore == null || result.matchScore >= faceMatchThreshold - 0.2) {
     k.face.status = "manual_review";
     k.face.failureReason = "Face match was unclear. A reviewer will check it.";
@@ -697,18 +713,25 @@ export const getReviewDetail = async (driverId) => {
   };
 };
 
+/** The rider's latest selfie as { buffer, contentType }. */
 export const getSelfieFile = async (driverId) => {
-  const driver = await Driver.findById(driverId).select("+kyc.face.selfiePath");
-  const rel = driver?.kyc?.face?.selfiePath;
+  const driver = await Driver.findById(driverId).select("+kyc.face.selfieFileId +kyc.face.selfiePath");
+  const face = driver?.kyc?.face;
+  if (face?.selfieFileId) {
+    const file = await KycFile.findById(face.selfieFileId);
+    if (!file) throw new KycError("Selfie file is missing from storage", 404);
+    return { buffer: decryptBuffer(file), contentType: file.contentType || "image/jpeg" };
+  }
+  // Older selfies were saved on the server's disk.
+  const rel = face?.selfiePath;
   if (!rel) throw new KycError("No selfie on file", 404);
   const full = path.resolve(PRIVATE_KYC_DIR, rel);
   if (!full.startsWith(path.resolve(PRIVATE_KYC_DIR) + path.sep)) throw new KycError("Invalid path", 400);
   try {
-    await fs.access(full);
+    return { buffer: await fs.readFile(full), contentType: "image/jpeg" };
   } catch {
-    throw new KycError("Selfie file is missing from storage", 404);
+    throw new KycError("Selfie file is missing from storage. Ask the rider to take a new selfie.", 404);
   }
-  return full;
 };
 
 /** Admin settles a check that went to manual_review (or overrides one). */

@@ -59,8 +59,23 @@ import {
 
 // Import middleware - using correct function names from auth.middleware.js
 import { protect, authorize } from "../middlewares/auth.middleware.js";
+import {
+  listRefunds,
+  completeRefund,
+  listCommissionOwed,
+  getDriverCommission,
+  settleDriverCommission,
+  listPayouts,
+  retryPayout,
+} from "../controllers/finance.controller.js";
+import { validateObjectIds } from "../middlewares/validateObjectIds.js";
+import {
+  adminCreateIncentive, adminListIncentives, adminGetIncentive, adminUpdateIncentive, adminEvaluateIncentives,
+  adminListRewards, adminCancelReward, adminListRiderWithdrawals,
+} from "../controllers/riderPrograms.controller.js";
 
 const router = express.Router();
+validateObjectIds(router);
 
 // Apply authentication middleware to all routes
 router.use(protect); // Authenticate user (protect is an alias for authenticate)
@@ -188,6 +203,15 @@ router.get("/payments", getAllPayments);
 router.get("/payments/:paymentId", getPaymentById);
 router.post("/payments/:paymentId/refund", issueRefund);
 
+// Manual refunds and cash commission
+router.get("/refunds", listRefunds);
+router.post("/refunds/:paymentId/complete", completeRefund);
+router.get("/commissions", listCommissionOwed);
+router.get("/commissions/:driverId", getDriverCommission);
+router.post("/commissions/:driverId/settle", settleDriverCommission);
+router.get("/payouts", listPayouts);
+router.post("/payouts/:paymentId/retry", retryPayout);
+
 /**
  * @swagger
  * /admin/support-tickets:
@@ -253,5 +277,15 @@ router.post("/notifications/bulk", sendBulkNotification);
  *         description: Exported data
  */
 router.get("/export/:dataType", exportData);
+
+// Rider incentives: challenges, peak pay, referrals (RIDERR_APP_API.md)
+router.post("/incentives", adminCreateIncentive);
+router.get("/incentives", adminListIncentives);
+router.post("/incentives/evaluate", adminEvaluateIncentives);
+router.get("/incentives/:id", adminGetIncentive);
+router.patch("/incentives/:id", adminUpdateIncentive);
+router.get("/rider-rewards", adminListRewards);
+router.post("/rider-rewards/:id/cancel", adminCancelReward);
+router.get("/rider-withdrawals", adminListRiderWithdrawals);
 
 export default router;

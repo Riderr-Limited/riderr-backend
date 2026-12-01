@@ -1,16 +1,18 @@
 import User from "../models/user.models.js";
+import { completeManualRefund } from "../services/payments/refund.service.js";
 import Driver from "../models/riders.models.js";
 import Company from "../models/company.models.js";
 import Delivery from "../models/delivery.models.js";
 import Payment from "../models/payments.models.js";
 import SupportTicket from "../models/supportTicket.model.js";
-import Notification from "../models/notificaton.models.js";
+import Notification from "../models/notification.model.js";
 import ChatMessage from "../models/chat.model.js";
 import VoiceCall from "../models/voiceCall.model.js";
 import mongoose from "mongoose";
 import { validationResult } from "express-validator";
 import bcrypt from "bcryptjs";
 import { sendNotification } from "../utils/notification.js";
+import { recordCashDelivery, workBlock } from "../services/payments/commission.service.js";
 
 /**
  * ========================================
@@ -764,6 +766,10 @@ export const suspendUser = async (req, res) => {
     const { userId } = req.params;
     const { suspend, reason } = req.body;
 
+    if (String(userId) === String(req.user._id)) {
+      return res.status(400).json({ success: false, message: "You can't suspend your own account" });
+    }
+
     const user = await User.findById(userId);
     if (!user) {
       return res.status(404).json({
@@ -1358,6 +1364,8 @@ export const approveDriver = async (req, res) => {
     driver.isVerified = approve;
     driver.isActive = approve;
     driver.verificationStatus = approve ? "approved" : "rejected";
+    // approvalStatus is what dispatch and assignment read.
+    driver.approvalStatus = approve ? "approved" : "rejected";
     driver.verificationNotes = reason;
     driver.verifiedAt = approve ? new Date() : null;
     driver.verifiedBy = req.user._id;
@@ -1976,12 +1984,24 @@ export const deleteDelivery = async (req, res) => {
       return res.status(404).json({ success: false, message: "Delivery not found" });
     }
 
-    const activeStatuses = ["driver_assigned", "picked_up", "in_transit"];
+    // A rider is on it: cancel first (POST /api/deliveries/:deliveryId/cancel),
+    // which frees the rider and queues any refund.
+    const activeStatuses = ["assigned", "picked_up", "rescue_requested"];
     if (activeStatuses.includes(delivery.status)) {
       await session.abortTransaction();
       return res.status(400).json({
         success: false,
-        message: `Cannot delete a delivery with status '${delivery.status}'. Cancel it first.`,
+        code: "CANCEL_FIRST",
+        message: `Cannot delete a delivery with status '${delivery.status}'. Cancel it first with POST /api/deliveries/${delivery._id}/cancel.`,
+      });
+    }
+    // Paid but not yet cancelled: deleting would skip the customer's refund.
+    if (delivery.status === "created" && delivery.payment?.status === "paid") {
+      await session.abortTransaction();
+      return res.status(400).json({
+        success: false,
+        code: "CANCEL_FIRST",
+        message: `This delivery is paid. Cancel it first with POST /api/deliveries/${delivery._id}/cancel so the customer's refund is queued.`,
       });
     }
 
@@ -2046,22 +2066,28 @@ export const updateDeliveryStatus = async (req, res) => {
     const { deliveryId } = req.params;
     const { status, reason } = req.body;
 
-    const validStatuses = [
-      "created",
-      "pending_driver",
-      "driver_assigned",
-      "picked_up",
-      "in_transit",
-      "delivered",
-      "cancelled",
-    ];
+    // The statuses a delivery can actually have (models/delivery.models.js).
+    // Cancelling goes through POST /api/deliveries/:deliveryId/cancel, which
+    // also queues the customer's refund and frees the rider.
+    const validStatuses = ["created", "assigned", "picked_up", "delivered", "completed", "failed"];
 
+    if (status === "cancelled") {
+      return res.status(400).json({
+        success: false,
+        code: "USE_CANCEL_ENDPOINT",
+        message: "To cancel, use POST /api/deliveries/:deliveryId/cancel with { reason }. It also queues the customer's refund and frees the rider.",
+      });
+    }
     if (!validStatuses.includes(status)) {
       return res.status(400).json({
         success: false,
+        code: "INVALID_STATUS",
         message: "Invalid status",
         validStatuses,
       });
+    }
+    if (!reason || String(reason).trim().length < 3) {
+      return res.status(400).json({ success: false, code: "REASON_REQUIRED", message: "A reason is required" });
     }
 
     const delivery = await Delivery.findById(deliveryId)
@@ -2077,53 +2103,46 @@ export const updateDeliveryStatus = async (req, res) => {
         message: "Delivery not found",
       });
     }
+    if (delivery.status === "cancelled") {
+      return res.status(400).json({ success: false, code: "DELIVERY_CANCELLED", message: "This delivery is cancelled and can't be changed" });
+    }
+    if (["assigned", "picked_up", "delivered", "completed"].includes(status) && !delivery.driverId) {
+      return res.status(400).json({ success: false, code: "NO_RIDER", message: "Assign a rider first (PUT /api/admin/deliveries/:deliveryId/assign-driver)" });
+    }
 
     const oldStatus = delivery.status;
+    const now = new Date();
     delivery.status = status;
-    delivery.adminUpdatedStatus = true;
-    delivery.adminUpdateReason = reason;
-
-    // Update timestamps based on status
-    if (status === "picked_up" && !delivery.pickupTime) {
-      delivery.pickupTime = new Date();
-    } else if (status === "delivered" && !delivery.deliveryTime) {
-      delivery.deliveryTime = new Date();
-    } else if (status === "cancelled" && !delivery.cancelledAt) {
-      delivery.cancelledAt = new Date();
-      delivery.cancellationReason = reason;
-    }
-
+    if (status === "assigned" && !delivery.assignedAt) delivery.assignedAt = now;
+    if (status === "picked_up" && !delivery.pickedUpAt) delivery.pickedUpAt = now;
+    if (["delivered", "completed"].includes(status) && !delivery.deliveredAt) delivery.deliveredAt = now;
+    if (status === "completed" && !delivery.completedAt) delivery.completedAt = now;
     await delivery.save();
 
-    // Notify customer
-    if (delivery.customerId) {
-      await sendNotification({
-        userId: delivery.customerId._id,
-        title: "Delivery Status Updated",
-        message: `Your delivery status has been updated to: ${status}`,
-        type: "delivery_status_update",
-        data: {
-          deliveryId: delivery._id,
-          oldStatus,
-          newStatus: status,
-        },
-      });
+    const driverId = delivery.driverId?._id || delivery.driverId;
+    // The job is over: free the rider for new jobs.
+    if (driverId && ["delivered", "completed", "failed"].includes(status)) {
+      await Driver.updateOne(
+        { _id: driverId, currentDeliveryId: delivery._id },
+        { $set: { currentDeliveryId: null, isAvailable: true } }
+      );
+    }
+    // Cash delivery marked delivered: record Riderr's commission, as when the rider completes it.
+    if (driverId && ["delivered", "completed"].includes(status) && !["delivered", "completed"].includes(oldStatus) && delivery.payment?.method === "cash") {
+      try {
+        await recordCashDelivery(delivery, delivery.driverId);
+      } catch (e) {
+        console.error("Admin status: cash commission not recorded:", e.message);
+      }
     }
 
-    // Notify driver
-    if (delivery.driverId?.userId) {
-      await sendNotification({
-        userId: delivery.driverId.userId._id,
-        title: "Delivery Status Updated",
-        message: `Delivery status has been updated by admin to: ${status}`,
-        type: "delivery_status_update",
-        data: {
-          deliveryId: delivery._id,
-          oldStatus,
-          newStatus: status,
-        },
-      });
-    }
+    const note = { deliveryId: delivery._id, oldStatus, newStatus: status, reason, type: "delivery_status_update" };
+    const notify = (userId, message) =>
+      sendNotification({ userId, type: "delivery", title: "Delivery Status Updated", message, data: note }).catch((e) =>
+        console.error("Admin status notify failed:", e.message)
+      );
+    if (delivery.customerId) await notify(delivery.customerId._id, `Your delivery status has been updated to: ${status.replace("_", " ")}`);
+    if (delivery.driverId?.userId) await notify(delivery.driverId.userId._id, `Delivery status has been updated by admin to: ${status.replace("_", " ")}`);
 
     res.status(200).json({
       success: true,
@@ -2147,7 +2166,7 @@ export const updateDeliveryStatus = async (req, res) => {
 export const assignDriver = async (req, res) => {
   try {
     const { deliveryId } = req.params;
-    const { driverId } = req.body;
+    const { driverId, reassign } = req.body;
 
     if (!driverId) {
       return res.status(400).json({ success: false, message: "driverId is required" });
@@ -2188,20 +2207,40 @@ export const assignDriver = async (req, res) => {
       });
     }
 
+    // Individual riders need a verified bank account (to be paid) and must
+    // be under the commission limit, as when they accept a job themselves.
+    const block = workBlock(driver);
+    if (block) return res.status(400).json(block);
+
     if (driver.currentDeliveryId) {
       return res.status(400).json({ success: false, message: "Driver already has an active delivery" });
     }
 
-    // Block reassignment if delivery already has a driver
-    if (delivery.driverId) {
+    if (!["created", "assigned"].includes(delivery.status)) {
       return res.status(400).json({
         success: false,
-        message: `This delivery is already assigned to a driver. Cancel it first before reassigning.`,
-        data: {
-          assignedDriverId: delivery.driverId,
-          assignedDriverName: delivery.driverDetails?.name || "Unknown",
-        },
+        code: "NOT_ASSIGNABLE",
+        message: `A ${delivery.status} delivery can't be assigned. Only new or assigned (not yet picked up) deliveries can.`,
       });
+    }
+
+    // Already has a rider: move it only when asked to (reassign: true), and
+    // only before pickup. (Cancelling instead would refund the customer.)
+    if (delivery.driverId) {
+      if (String(delivery.driverId) === String(driver._id)) {
+        return res.status(400).json({ success: false, code: "ALREADY_ASSIGNED", message: "This delivery is already assigned to that rider" });
+      }
+      if (!reassign) {
+        return res.status(400).json({
+          success: false,
+          code: "ALREADY_ASSIGNED",
+          message: "This delivery already has a rider. Send reassign: true to move it to this rider.",
+          data: {
+            assignedDriverId: delivery.driverId,
+            assignedDriverName: delivery.driverDetails?.name || "Unknown",
+          },
+        });
+      }
     }
 
     // Safe name/phone — fallback if userId populate returned null
@@ -2233,6 +2272,18 @@ export const assignDriver = async (req, res) => {
     driver.isAvailable = false;
 
     await Promise.all([delivery.save(), driver.save()]);
+
+    // Free the previous rider, and point the payment at the new one.
+    if (oldDriverId && String(oldDriverId) !== String(driver._id)) {
+      await Driver.updateOne(
+        { _id: oldDriverId, currentDeliveryId: delivery._id },
+        { $set: { currentDeliveryId: null, isAvailable: true } }
+      );
+    }
+    await Payment.updateMany(
+      { deliveryId: delivery._id, status: { $in: ["pending", "successful"] }, "metadata.payoutStatus": { $nin: ["processing", "paid"] } },
+      { $set: { driverId: driver._id, companyId: driver.companyId?._id || driver.companyId || null } }
+    );
 
     // Notify driver if userId exists
     if (driverUserId) {
@@ -2448,71 +2499,27 @@ export const getPaymentById = async (req, res) => {
  * @access  Private (Admin)
  */
 export const issueRefund = async (req, res) => {
+  // Records a refund the team has paid back manually (same as
+  // POST /api/admin/refunds/:paymentId/complete). Body: { amount?, reason?, reference? }
   try {
     const { paymentId } = req.params;
-    const { amount, reason } = req.body;
-
-    const payment = await Payment.findById(paymentId).populate(
-      "customerId",
-      "name email"
-    );
-
-    if (!payment) {
-      return res.status(404).json({
-        success: false,
-        message: "Payment not found",
-      });
+    if (!mongoose.Types.ObjectId.isValid(paymentId)) {
+      return res.status(404).json({ success: false, message: "Payment not found" });
     }
-
-    if (payment.status !== "successful") {
-      return res.status(400).json({
-        success: false,
-        message: "Can only refund successful payments",
-      });
+    const { amount, reason, reference } = req.body || {};
+    const r = await completeManualRefund(paymentId, {
+      adminUserId: req.user._id,
+      amount: amount != null ? Number(amount) : undefined,
+      note: reason,
+      reference,
+    });
+    if (!r.success) {
+      return res.status(r.status || 400).json({ success: false, message: r.error });
     }
-
-    if (payment.refundStatus === "refunded") {
-      return res.status(400).json({
-        success: false,
-        message: "Payment already refunded",
-      });
-    }
-
-    const refundAmount = amount || payment.amount;
-
-    if (refundAmount > payment.amount) {
-      return res.status(400).json({
-        success: false,
-        message: "Refund amount cannot exceed payment amount",
-      });
-    }
-
-    // Update payment record
-    payment.refundStatus = "refunded";
-    payment.refundAmount = refundAmount;
-    payment.refundReason = reason;
-    payment.refundedAt = new Date();
-    payment.refundedBy = req.user._id;
-    await payment.save();
-
-    // Notify customer
-    if (payment.customerId) {
-      await sendNotification({
-        userId: payment.customerId._id,
-        title: "Refund Processed",
-        message: `A refund of ${refundAmount} has been processed for your payment`,
-        type: "refund_processed",
-        data: {
-          paymentId: payment._id,
-          amount: refundAmount,
-        },
-      });
-    }
-
     res.status(200).json({
       success: true,
       message: "Refund processed successfully",
-      data: payment,
+      data: r.payment,
     });
   } catch (error) {
     console.error("Issue refund error:", error);

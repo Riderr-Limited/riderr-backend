@@ -1,261 +1,752 @@
-# Riderr Admin API — Full Reference
+# Riderr admin API: full reference
 
-**Written for:** engineers integrating the Riderr admin dashboard.
+**Written for:** engineers building the Riderr admin dashboard.
 
-This covers the complete admin-only API surface: dashboard/analytics, users,
-drivers, companies, deliveries, payments, support tickets, system stats,
-bulk notifications, and data export — plus two admin-only endpoints that
-live outside `admin.routes.js` (rides, and Partner API management).
+Every admin endpoint, grouped by dashboard screen: what it takes, what it returns and what it changes. The rider and customer apps are documented in [RIDERR_APP_API.md](RIDERR_APP_API.md).
 
-For two features already documented in more depth elsewhere, see:
-- [PARTNER_ADMIN_API.md](PARTNER_ADMIN_API.md) — partner account management (`/api/admin/partners/...`)
-- [UNASSIGNED_DELIVERY_FALLBACK_API.md](UNASSIGNED_DELIVERY_FALLBACK_API.md) — manually assigning a driver to an unassigned delivery
+Related docs:
+- **[PARTNER_ADMIN_API.md](PARTNER_ADMIN_API.md):** partner account management (`/api/admin/partners/...`).
+- **[UNASSIGNED_DELIVERY_FALLBACK_API.md](UNASSIGNED_DELIVERY_FALLBACK_API.md):** walkthrough for manually assigning a rider to an unassigned delivery.
 
-## Auth
+## Conventions
 
-Every endpoint below requires:
-```
-Authorization: Bearer <JWT>
-```
-issued to a user with `role: "admin"`. All are mounted under `/api/admin`
-(except the two called out separately at the bottom) and pass through
-`protect` (JWT check) then `authorize("admin")` — a non-admin gets `403`,
-a missing/invalid token gets `401`.
+- **Base URL:** `https://<your-api>/api`. Paths below start after `/api`. Most are under `/admin`; the exceptions are marked.
+- **Auth:** `Authorization: Bearer <JWT>` of a user with `role: "admin"`.
+  - A non-admin gets `403`; a missing or invalid token gets `401`.
+  - Get a token with `POST /auth/login { "email", "password" }`.
+  - Create the first admin on the server with `node scripts/createAdmin.js`.
+- **Success:** `{ "success": true, "data": ... }`. Lists add `pagination: { total, page, limit, pages }`.
+- **Errors:** `{ "success": false, "message": "...", "code"?: "..." }`. Show `message`.
+- **IDs:** a malformed ID in any URL returns `400 INVALID_ID`.
+- **`DELETE` with a body:** axios needs `axios.delete(url, { data: { ... } })`; with fetch, put the JSON in `body` as usual.
+- **Money:** amounts are in naira (NGN).
+- **Lists:** most take `page` (default 1), `limit` (default 20), `sortBy` (default `createdAt`) and `sortOrder` (default `desc`).
+- **Boolean filters** such as `isActive=true` are compared with the string `"true"`.
 
-Standard error shape everywhere: `{ "success": false, "message": "..." }`.
-Standard list shape: `{ "success": true, "data": [...], "pagination": { "total", "page", "limit", "pages" } }`.
+## Contents
+
+1. [Daily work queue](#1-daily-work-queue)
+2. [Dashboard and analytics](#2-dashboard-and-analytics)
+3. [Rider verification (KYC)](#3-rider-verification-kyc)
+4. [Riders](#4-riders)
+5. [Users](#5-users)
+6. [Companies](#6-companies)
+7. [Deliveries](#7-deliveries)
+8. [Rides](#8-rides)
+9. [Payments and refunds](#9-payments-and-refunds)
+10. [Commission owed by riders](#10-commission-owed-by-riders)
+11. [Rider payouts](#11-rider-payouts)
+12. [Bonuses: challenges, peak pay, referrals](#12-bonuses-challenges-peak-pay-referrals)
+13. [Support tickets and chat](#13-support-tickets-and-chat)
+14. [Notifications, system and export](#14-notifications-system-and-export)
+15. [Partners](#15-partners)
+16. [Error codes](#16-error-codes)
+17. [Known limitations](#17-known-limitations)
 
 ---
 
-## Dashboard & Analytics
+## 1. Daily work queue
 
-### `GET /api/admin/dashboard`
-**Query:** `startDate`, `endDate` (ISO dates, optional pair) — otherwise `period` (`7days` \| `30days` \| `90days`, default `30days`).
+These need a person. Put them on the dashboard home page, each with a count badge:
 
-**Response `data`:**
+| Queue | Endpoint | Action |
+|---|---|---|
+| Riders waiting for approval | `GET /admin/kyc?status=pending_review` | Review, then approve or reject ([3](#3-rider-verification-kyc)) |
+| Refunds to pay back | `GET /admin/refunds` | Refund in Flutterwave, then record it ([9](#9-payments-and-refunds)) |
+| Failed payouts | `GET /admin/payouts?status=failed` | Fix the cause, then retry ([11](#11-rider-payouts)) |
+| Riders owing commission | `GET /admin/commissions` | Chase, or record payments ([10](#10-commission-owed-by-riders)) |
+| Deliveries with no rider | `GET /admin/deliveries?status=created` | Assign a rider ([7](#7-deliveries)) |
+| Open support tickets | `GET /admin/support-tickets?status=open` | Reply ([13](#13-support-tickets-and-chat)) |
+| Failed bonus withdrawals | `GET /admin/rider-withdrawals?status=failed` | Check the rider's bank account; they can retry |
+
+Admins also get push notifications for:
+- every new delivery;
+- each delivery still without a rider (every minute until one is assigned).
+
+---
+
+## 2. Dashboard and analytics
+
+### `GET /admin/dashboard`
+
+**Query:** `startDate` and `endDate` (ISO dates, used together), or `period`: `7days`, `30days` (the default) or `90days`.
+
 ```json
 {
-  "users": { "total": 0, "byRole": [], "verified": 0, "active": 0, "newThisPeriod": 0 },
-  "drivers": { "total": 0, "online": 0, "available": 0, "byVehicleType": [], "topRated": [] },
-  "companies": { "total": 0, "active": 0, "pending": 0 },
-  "deliveries": { "total": 0, "byStatus": [], "thisPeriod": { "count": 0, "totalRevenue": 0, "avgFare": 0 }, "byVehicleType": [], "dailyStats": [] },
-  "revenue": { "totalRevenue": 0, "platformFees": 0, "companyRevenue": 0, "totalTransactions": 0, "avgTransactionValue": 0 },
-  "recentActivities": [ "...10 latest deliveries" ]
+  "success": true,
+  "data": {
+    "users": { "total": 1520, "byRole": [{ "_id": "customer", "count": 1300 }], "verified": 1400, "active": 1480, "newThisPeriod": 120 },
+    "drivers": { "total": 180, "online": 42, "available": 30, "byVehicleType": [{ "_id": "bike", "count": 150 }], "topRated": [] },
+    "companies": { "total": 12, "active": 10, "pending": 2 },
+    "deliveries": {
+      "total": 8400,
+      "byStatus": [{ "_id": "delivered", "count": 7600 }],
+      "thisPeriod": { "count": 950, "totalRevenue": 1900000, "avgFare": 2000 },
+      "byVehicleType": [],
+      "dailyStats": [{ "_id": "2026-11-30", "count": 31, "revenue": 62000 }]
+    },
+    "revenue": { "totalRevenue": 1900000, "platformFees": 190000, "companyRevenue": 1710000, "totalTransactions": 950, "avgTransactionValue": 2000 },
+    "recentActivities": ["...the 10 latest deliveries"]
+  }
 }
 ```
-Read-only, heavy aggregation. No side effects.
 
-### `GET /api/admin/analytics`
-**Query:** `period` (default `30days`), `metric` (`all` \| `users` \| `deliveries` \| `revenue` \| `drivers`, default `all`).
+### `GET /admin/analytics`
 
-**Response `data`:** only the keys matching `metric` are populated — `userGrowth`, `deliveryPerformance`, `completionRate`, `revenueAnalytics`, `topDrivers`.
+**Query:**
+- `period`: as above.
+- `metric`: `all` (the default), `users`, `deliveries`, `revenue` or `drivers`.
 
----
-
-## Users
-
-### `GET /api/admin/users`
-**Query:** `page` (1), `limit` (20), `role`, `isVerified`, `isActive` (`"true"`/anything else), `search` (regex on name/email/phone), `companyId`, `startDate`, `endDate`, `sortBy` (`createdAt`), `sortOrder` (`desc`).
-
-**Response:** list of users (password/refreshToken excluded, `companyId`/`driverId` populated) each with an injected `.stats` — customers get `{totalDeliveries, totalSpent, completedDeliveries}`, drivers get `{totalDeliveries, completedDeliveries, totalEarnings, avgRating}`. Pagination includes `hasNextPage`/`hasPrevPage` too.
-
-### `GET /api/admin/users/:userId`
-**Response `data`:** `{ user, stats, deliveries(20), payments(20), supportTickets(10) }`
-`400` invalid id · `404` not found.
-
-### `PUT /api/admin/users/:userId`
-**Body (whitelisted — only these fields are ever applied, no mass-assignment risk):**
-`isActive`, `isVerified`, `role`, `companyId`, `name`, `email`, `phone`, `notes` (stored as `adminNotes`).
-Setting `isVerified: true` also stamps `emailVerifiedAt`/`phoneVerifiedAt`. Sends the user an `account_update` notification listing which fields changed.
-`400` if you target your own admin account, or if no whitelisted field was sent · `404` not found.
-
-### `PUT /api/admin/users/:userId/suspend`
-**Body:** `suspend` (boolean), `reason` (used only when suspending).
-Sets `isActive: !suspend`; if the user is a driver, also forces their Driver doc `isActive/isOnline/isAvailable = false`. Sends `account_suspended` / `account_reactivated`.
-**Note:** no self-protection check here (unlike `updateUser`) and no ObjectId format validation before the query.
-
-### `DELETE /api/admin/users/:userId`
-**Body:** `permanent` (default `false`).
-- `permanent: false` (default) → **soft delete**: `isActive: false, isDeleted: true, deletedAt, deletedBy`; if driver, their Driver doc is deactivated but not deleted.
-- `permanent: true` → **hard delete**: `User.findByIdAndDelete` + cascades to hard-delete the linked Driver doc if applicable.
-`400` if targeting your own account · `404` not found. Runs in a DB transaction.
-
-### `POST /api/admin/users/:userId/reset-password`
-**Body:** `newPassword` (required, min 6 chars), `sendEmail` (default `true` — **dead param, no email is actually sent**).
-Hashes the new password, clears `refreshToken` (forces logout everywhere), sends `password_reset` notification.
-`400` missing/too-short password · `404` not found.
+**Response:** `{ period, data }`. `data` only has the keys for the chosen `metric`: `userGrowth`, `deliveryPerformance`, `completionRate`, `revenueAnalytics` and `topDrivers`.
 
 ---
 
-## Drivers
+## 3. Rider verification (KYC)
 
-### `GET /api/admin/drivers/for-assignment`
-Lightweight, **unpaginated** list for assignment pickers. **Must stay registered before `/drivers/:driverId`** in the router (already is).
-**Query:** `search` (name/phone/plateNumber), `companyId`.
-**Response:** `{ data: [{_id, name, phone, email, avatarUrl, company, companyId, vehicleType, vehicleColor, plateNumber, isOnline, isAvailable, approvalStatus, isSuspended, hasActiveDelivery, status}], count }`
+Individual riders pass a NIN check, a selfie check and two guarantors, then wait here for an admin. Company riders never appear in this queue.
 
-### `GET /api/admin/drivers`
-**Query:** `page`(1), `limit`(20), `isOnline`, `isAvailable`, `isActive` (`"true"`/other), `vehicleType`, `companyId`, `search`, `sortBy`(`createdAt`), `sortOrder`(`desc`), `minRating`.
-**Response:** drivers (populated `userId`, `companyId`) + injected `.stats` `{totalDeliveries, completedDeliveries, totalEarnings, avgRating, totalTips}`.
+### `GET /admin/kyc?status=pending_review&page=1&limit=20`
 
-> Since [this session's change] `source`/`partnerId` filters don't apply here (those were added to `getAllDeliveries`, not drivers) — this endpoint is unchanged from before.
+`status` is one of:
+- `pending_review` (default): waiting for an admin.
+- `in_progress`: still completing their steps.
+- `approved`, `rejected`, `not_started` or `all`.
 
-### `GET /api/admin/drivers/:driverId`
-**Response `data`:** `{ driver, deliveries(20), earnings(monthly aggregate, up to 12 months), recentActivity(5) }`
-`404` not found. (No ObjectId format validation before query.)
+The oldest applications come first.
 
-### `PUT /api/admin/drivers/:driverId`
-**Body (whitelisted):** `isActive`, `isVerified`, `vehicleType`, `plateNumber`, `companyId`, `notes` (→`adminNotes`).
-Setting `isActive: false` also forces `isOnline`/`isAvailable` to `false`. Sends `driver_update` notification.
+```json
+{
+  "success": true,
+  "data": {
+    "items": [
+      {
+        "_id": "6b0d...",
+        "userId": { "_id": "6b0c...", "name": "Amina Bello Yusuf", "email": "amina@example.com", "phone": "08012345678" },
+        "vehicleType": "bike", "plateNumber": "KAN123AB",
+        "kyc": { "status": "pending_review", "submittedAt": "2026-11-30T10:00:00.000Z", "nin": { "status": "passed" }, "face": { "status": "manual_review" }, "guarantors": { "status": "passed" } },
+        "createdAt": "2026-11-29T09:00:00.000Z"
+      }
+    ],
+    "pagination": { "page": 1, "limit": 20, "total": 4, "pages": 1 }
+  }
+}
+```
 
-### `DELETE /api/admin/drivers/:driverId`
-**Body:** `permanent` (default `false`).
-- `permanent: false` → Driver doc only deactivated (`isActive/isOnline/isAvailable: false`), **not** deleted or flagged — but the linked **User is still soft-deleted** (`isDeleted: true`) either way.
-- `permanent: true` → Driver doc hard-deleted (`findByIdAndDelete`).
-Sends `driver_suspended` (urgent) notification regardless of branch. Runs in a transaction.
+### `GET /admin/kyc/:driverId`
 
-### `PUT /api/admin/drivers/:driverId/approve`
-**Body:** `approve` (boolean), `reason` (stored as rejection/verification note).
-Sets `driver.isVerified = approve`, `isActive = approve`, `verificationStatus: "approved"/"rejected"`, `verificationNotes`, `verifiedAt/By`; also flips the linked `User.isVerified`. Sends `driver_approved`/`driver_rejected`.
+Everything needed to decide:
 
-> ⚠️ **Naming inconsistency to be aware of:** this endpoint writes `driver.verificationStatus`, while the driver-matching/eligibility logic used elsewhere in the platform (and the `for-assignment` list above) reads `driver.approvalStatus` (`pending`/`approved`/`rejected`). These are two different fields on the same document — approving a driver here does **not** change `approvalStatus`. If your dashboard's "approve driver" action is meant to make a driver eligible for automatic matching, double check which field the UI/flow you're building actually needs; as of the last platform change, automatic matching only excludes `approvalStatus: "rejected"` (pending is now allowed through), independent of `verificationStatus`.
+```json
+{
+  "success": true,
+  "data": {
+    "driver": { "id": "6b0d...", "user": { "name": "Amina Bello Yusuf", "email": "...", "phone": "..." }, "vehicleType": "bike", "plateNumber": "KAN123AB", "vehicleColor": "Red", "documents": {}, "approvalStatus": "pending", "createdAt": "..." },
+    "kyc": {
+      "status": "pending_review",
+      "nin": { "status": "passed", "last4": "8901", "providerName": { "firstName": "AMINA", "middleName": "BELLO", "lastName": "YUSUF" }, "nameMatchScore": 1, "dateOfBirth": "1995-01-01", "attempts": 1 },
+      "face": { "status": "manual_review", "livenessScore": 0.97, "matchScore": 0.71, "attempts": 1, "failureReason": "Face match was unclear. A reviewer will check it." },
+      "guarantors": { "status": "passed" },
+      "history": [{ "action": "nin_passed", "at": "...", "by": "..." }]
+    },
+    "selfieUrl": "/api/admin/kyc/6b0d.../selfie",
+    "guarantors": [
+      { "id": "...", "name": "Musa Ibrahim", "phone": "08031110001", "relationship": "family", "address": "...", "occupation": "Teacher", "status": "confirmed", "ninLast4": "4321", "phoneVerifiedAt": "...", "confirmedAt": "...", "failureReason": null }
+    ]
+  }
+}
+```
 
----
+**On the review page:**
+- **NIN:** compare `kyc.nin.providerName` (the name NIMC holds) with the rider's account name.
+- **Selfie scores:** `livenessScore` and `matchScore` run from 0 to 1.
+- **Selfie image:** `GET /admin/kyc/:driverId/selfie` needs the auth header, so it can't go straight into an `<img>`. Fetch it as a blob, then `URL.createObjectURL(blob)`.
+- **Guarantors:** check each one confirmed, and their relationship to the rider.
+- **What's never shown:** the full NIN is never sent; only the last 4 digits.
 
-## Companies
+### Decisions
 
-### `GET /api/admin/companies`
-**Query:** `page`(1), `limit`(20), `status`, `search` (name/email/contactPhone regex), `sortBy`(`createdAt`), `sortOrder`(`desc`).
-**Response:** companies + injected `.stats` `{totalDrivers, totalDeliveries, completedDeliveries, totalRevenue}`.
+| Endpoint | Body | Notes |
+|---|---|---|
+| `POST /admin/kyc/:driverId/checks/nin` or `/checks/face` | `{ "status": "passed" \| "failed", "note": "why" }` | Settle a check that's in `manual_review`, or overrule one. `note` is required |
+| `POST /admin/kyc/:driverId/approve` | `{ "note": "optional" }` | Works only once the NIN, face and guarantor checks have all passed. The rider is notified, adds a bank account, then can work |
+| `POST /admin/kyc/:driverId/reject` | `{ "reason": "required" }` | Takes the rider offline and notifies them with the reason |
+| `POST /admin/kyc/:driverId/reopen` | `{ "note": "required" }` | Lets a rejected or locked-out rider (out of attempts) try again |
 
-### `GET /api/admin/companies/:companyId`
-**Response `data`:** `{ company, drivers(20), deliveries(20), payments(20), admins }`
-`404` not found.
-
-### `PUT /api/admin/companies/:companyId`
-**Body (whitelisted):** `status`, `name`, `email`, `contactPhone`, `address`, `notes` (→`adminNotes`).
-Setting `status: "suspended"` also deactivates every driver at that company. Notifies all `company_admin` users of that company.
-
-### `PUT /api/admin/companies/:companyId/approve`
-**Body:** `approve` (boolean), `reason`.
-Sets `status: "active"/"rejected"`, `verificationNotes`, `verifiedAt/By`. Notifies company admins.
-
-### `PUT /api/admin/companies/:companyId/bank-details/approve`
-No body needed. `400` if the company has no `bankDetails.accountNumber` on file yet. Sets `bankDetails.verified = true` + timestamps; notifies company admins.
-
-### `DELETE /api/admin/companies/:companyId`
-**Body:** `permanent` (default `false`).
-- `permanent: false` → company `status: "suspended"`, all its drivers/users deactivated (nothing flagged `isDeleted`).
-- `permanent: true` → hard delete: all company Drivers deleted, all company Users soft-marked `isDeleted`, Company doc hard-deleted.
-Notifies company admins either way (urgent). Transaction-wrapped.
-
----
-
-## Deliveries
-
-### `GET /api/admin/deliveries`
-**Query:** `page`(1), `limit`(20), `status`, `vehicleType`, `customerId`, `driverId`, `companyId`, **`source`** (`app` \| `partner_api`), **`partnerId`**, `startDate`, `endDate`, `search` (deliveryId/trackingNumber regex), `sortBy`(`createdAt`), `sortOrder`(`desc`).
-**Response:** deliveries populated with `customerId`, `driverId.userId`, `companyId`, and **`partnerId`** (`businessName`, `contactEmail`).
-
-`source`/`partnerId` are the two filters added for Partner API integration — every other param is original/unchanged behavior. See [UNASSIGNED_DELIVERY_FALLBACK_API.md](UNASSIGNED_DELIVERY_FALLBACK_API.md) for the `?status=created` unassigned-queue use case.
-
-### `GET /api/admin/deliveries/:deliveryId`
-**Response `data`:** `{ delivery, payment, chatMessages, voiceCalls }` (delivery now also populates `partnerId`).
-`404` not found.
-
-### `PUT /api/admin/deliveries/:deliveryId/status`
-**Body:** `status` (required — one of `created, pending_driver, driver_assigned, picked_up, in_transit, delivered, cancelled`), `reason`.
-Auto-stamps `pickupTime`/`deliveryTime`/`cancelledAt` when transitioning into those statuses (only if not already set). Notifies both customer and driver.
-`400` invalid status (response includes the valid list).
-
-### `PUT /api/admin/deliveries/:deliveryId/assign-driver`
-**Body:** `driverId` (required). This is the manual-dispatch endpoint — see the fallback doc for the full walkthrough.
-`400`: missing `driverId` · invalid ObjectId(s) · driver `isActive: false` · driver already has a `currentDeliveryId` (busy) · **delivery already has a driver assigned** (returns `data: {assignedDriverId, assignedDriverName}` instead of reassigning).
-`404`: delivery or driver not found.
-
-> ⚠️ Because the "already assigned" check returns `400` before ever reaching the reassignment branch, the reassignment/old-driver-notification code path in this handler is effectively unreachable as written — to reassign a delivery you'd currently need to clear `driverId` first via another route, or this needs a fix if reassignment is meant to work through this endpoint.
-
-### `DELETE /api/admin/deliveries/:deliveryId`
-**Body:** `permanent` (default `false`), `reason`.
-`400` if the delivery is currently `driver_assigned`/`picked_up`/`in_transit` — cancel it first via the status endpoint.
-- `permanent: false` → soft: `status: "cancelled"`, `isDeleted: true`, `cancellationReason`.
-- `permanent: true` → hard delete.
-Notifies customer + driver either way.
+Each returns the updated application. Every action is recorded in `kyc.history`, with the admin and the time.
 
 ---
 
-## Payments
+## 4. Riders
 
-### `GET /api/admin/payments`
-**Query:** `page`(1), `limit`(20), `status`, `customerId`, `driverId`, `companyId`, `startDate`, `endDate`, `minAmount`, `maxAmount`, `sortBy`(`createdAt`), `sortOrder`(`desc`).
-**Response:** payments (fully populated) + top-level `totals: {totalAmount, totalPlatformFees, totalCompanyRevenue}` alongside the usual `pagination`.
+Riders have an `onboardingType`:
+- **`individual`:** a solo rider who has gone through KYC and is paid to their own bank account.
+- **`company`:** belongs to a company, which receives their pay.
 
-### `GET /api/admin/payments/:paymentId`
-`404` not found.
+### `GET /admin/drivers`
 
-### `POST /api/admin/payments/:paymentId/refund`
-**Body:** `amount` (optional, defaults to the full payment amount), `reason`.
-`400`: payment isn't `status: "successful"` · already refunded · `amount` exceeds the original payment.
-Sets `refundStatus: "refunded"`, `refundAmount/Reason/At/By`; notifies the customer.
+**Query (all optional):**
 
-> ⚠️ **This only updates the database record** — there is no call out to Paystack/Flutterwave or any payment gateway here. If money actually needs to move back to the customer, that has to happen separately (manually or via a gateway API you call yourself); this endpoint alone does not trigger a real refund.
+| Filter | Values |
+|---|---|
+| `isOnline`, `isAvailable`, `isActive` | `true` or `false` |
+| `vehicleType` | `bike`, `car`, `van` or `truck` |
+| `companyId` | A company ID |
+| `search` | Text search |
+| `minRating` | Lowest average rating |
+| `sortBy`, `sortOrder`, `page`, `limit` | See [Conventions](#conventions) |
 
----
+**Response:** riders (with `userId` and `companyId` filled in), each with `.stats`: `{ totalDeliveries, completedDeliveries, totalEarnings, avgRating, totalTips }`.
 
-## Support Tickets
+### `GET /admin/drivers/for-assignment?search=&companyId=`
 
-### `GET /api/admin/support-tickets`
-**Query:** `page`(1), `limit`(20), `status`, `priority`, `issueType`, `search` (ticketId/title/description regex), `sortBy`(`createdAt`), `sortOrder`(`desc`).
+A short list for "assign rider" dropdowns, without pages. `search` matches name, phone or plate number.
 
-### `GET /api/admin/support-tickets/:ticketId`
-`404` not found.
+**Response:** `{ count, data: [{ _id, name, phone, email, avatarUrl, company, companyId, vehicleType, vehicleColor, plateNumber, isOnline, isAvailable, approvalStatus, isSuspended, hasActiveDelivery, status }] }`.
 
-### `PUT /api/admin/support-tickets/:ticketId`
-**Body (whitelisted):** `status`, `priority`, `assignedTo`, `response`, `internalNotes`.
-`status: "resolved"` stamps `resolvedAt/By`; setting `response` stamps `respondedAt/By`. Notifies the ticket's user if `status` or `response` changed (uses your `response` text as the notification message if provided).
+### `GET /admin/drivers/:driverId`
 
----
+`{ driver, deliveries (latest 20), earnings (monthly, up to 12 months), recentActivity (5) }`. `404` if not found.
 
-## System, Notifications, Export
+### `PUT /admin/drivers/:driverId`
 
-### `GET /api/admin/system/stats`
-No params. Returns raw collection counts via `estimatedDocumentCount()`: `{ users, drivers, companies, deliveries, payments, supportTickets, chatMessages, voiceCalls }`.
+**Body (only these fields are applied):** `isActive`, `isVerified`, `vehicleType`, `plateNumber`, `companyId`, `notes` (saved as `adminNotes`).
+- **Taking a rider off the road:** `isActive: false` also forces `isOnline` and `isAvailable` to `false`. Nothing is deleted.
+- **Notification:** the rider gets a `driver_update` notification.
 
-### `POST /api/admin/notifications/bulk`
-**Body:** `title` (required), `message` (required), `userIds` (array, optional), `roles` (array, optional), `type` (default `"announcement"`).
-Targeting priority: explicit `userIds` first, else `roles`, else **every active user on the platform** if neither is given.
-**Response `data`:** `{ recipientCount }`.
+### `PUT /admin/drivers/:driverId/approve`
 
-> ⚠️ **Swagger/implementation mismatch:** the route's Swagger comment documents a required `targetRole` field, but the actual controller never reads `targetRole` at all — it uses `userIds`/`roles` instead. Don't send `targetRole` expecting it to do anything; use `userIds` or `roles`, and be aware that omitting both broadcasts to your entire active user base.
+**Body:** `{ "approve": true | false, "reason": "..." }`
 
-### `GET /api/admin/export/:dataType`
-**Path:** `dataType` — only `users`, `drivers`, `deliveries`, or `payments` (`400` for anything else, including `companies`/`support-tickets` which aren't supported here).
-**Query:** `format` (default `json`), `startDate`, `endDate`.
-**Response `data`:** `{ dataType, format, count, data: [...] }`.
+For approving or rejecting a **company rider's** application. Individual riders are approved through KYC ([3](#3-rider-verification-kyc)).
+- **What it sets:** `approvalStatus` (`approved` or `rejected`), `isVerified`, `isActive`, `verificationStatus`, the notes and who did it. It also updates the linked user's `isVerified`.
+- **Effect:** dispatch and assignment read `approvalStatus`, so a rejected rider is never offered or assigned jobs.
+- **Notification:** the rider is notified (`driver_approved` or `driver_rejected`).
 
-> ⚠️ **`format` is accepted but not implemented.** Despite the Swagger doc advertising CSV/JSON export, the handler always returns JSON regardless of what `format` is set to — there is no CSV serialization code. If your dashboard needs an actual CSV download, that still needs to be built (client-side conversion of the JSON, or a real CSV writer added server-side).
+### `DELETE /admin/drivers/:driverId`
 
----
+**Body:** `{ "permanent": false }`
+- **`false`** (default): the rider is deactivated (`isActive`, `isOnline` and `isAvailable` set to false).
+- **`true`:** the rider record is deleted, along with their KYC selfies.
 
-## Admin-only endpoints outside `admin.routes.js`
+Either way, the linked user account is soft-deleted (`isDeleted: true`) and the rider gets an urgent `driver_suspended` notification.
 
-### `GET /api/rides/admin/all`
-Same auth requirement (`authenticate` + `authorize("admin")`), just mounted under `/api/rides` instead of `/api/admin`.
-**Query:** `page`(1), `limit`(20), `status`, `companyId`.
-**Response:** rides (populated `customerId`, `companyId`, `driverId.userId`) + standard `pagination`.
-
-### Partner API management
-`/api/admin/partners/...` — create/list/suspend/activate partners and regenerate their API secrets. Fully documented separately: [PARTNER_ADMIN_API.md](PARTNER_ADMIN_API.md).
+Commission owed is in [10](#10-commission-owed-by-riders), and bonuses in [12](#12-bonuses-challenges-peak-pay-referrals).
 
 ---
 
-## Known gaps / inconsistencies worth planning around
+## 5. Users
 
-These aren't things I changed — they're pre-existing behaviors surfaced while cataloguing the API, worth knowing before you build against them:
+### `GET /admin/users`
 
-1. **`approveDriver` vs `approvalStatus`** — approving a driver via `PUT /drivers/:id/approve` writes `verificationStatus`, not the `approvalStatus` field that driver-matching logic actually checks. Confirm which one your "approve" UI is supposed to affect.
-2. **`assignDriver` reassignment is unreachable** — the guard that blocks assigning a driver to an already-assigned delivery fires before the reassignment logic ever runs.
-3. **`issueRefund` doesn't call a payment gateway** — it's a DB-only status change.
-4. **`exportData`'s `format` param is a no-op** — always returns JSON.
-5. **`sendBulkNotification`'s Swagger doc references `targetRole`, which the code doesn't use** — use `userIds`/`roles` instead, and don't omit both unless you mean to notify everyone.
-6. **`suspendUser` has no self-protection or ObjectId validation**, unlike `updateUser`/`deleteUser` which both block acting on your own admin account.
+**Query:**
+- `role`: `customer`, `driver`, `company_admin` or `admin`.
+- `isVerified`, `isActive`.
+- `search`: matches name, email or phone.
+- `companyId`, `startDate`, `endDate`.
+- `sortBy`, `sortOrder`, `page`, `limit`.
+
+**Response:** users (without password or refresh token), each with `.stats`:
+- **Customers:** `{ totalDeliveries, totalSpent, completedDeliveries }`.
+- **Riders:** `{ totalDeliveries, completedDeliveries, totalEarnings, avgRating }`.
+
+`pagination` also has `hasNextPage` and `hasPrevPage`.
+
+### `GET /admin/users/:userId`
+
+`{ user, stats, deliveries (20), payments (20), supportTickets (10) }`. `404` if not found.
+
+### `PUT /admin/users/:userId`
+
+**Body (only these fields are applied):** `isActive`, `isVerified`, `role`, `companyId`, `name`, `email`, `phone`, `notes` (saved as `adminNotes`).
+- **`isVerified: true`:** also records the email and phone as verified.
+- **Notification:** the user gets an `account_update` notification listing what changed.
+- **`400`:** if you target your own admin account, or send none of these fields.
+
+### `PUT /admin/users/:userId/suspend`
+
+**Body:** `{ "suspend": true | false, "reason": "..." }` (`reason` is used when suspending).
+- **What it sets:** `isActive` to the opposite of `suspend`.
+- **Riders:** their rider record is also taken offline and deactivated.
+- **Notification:** the user is notified.
+- **`400`:** if you try to suspend your own account.
+
+### `POST /admin/users/:userId/reset-password`
+
+**Body:** `{ "newPassword": "at least 6 characters" }`
+- **Effect:** sets the password and logs the user out everywhere (their refresh token is cleared).
+- **Notification:** the user gets a `password_reset` notification.
+- **No email:** the user is **not** emailed the new password (see [17](#17-known-limitations)). Give it to them yourself.
+
+### `DELETE /admin/users/:userId`
+
+**Body:** `{ "permanent": false }`
+- **`false`** (default): soft delete (`isActive: false`, `isDeleted: true`, `deletedAt`, `deletedBy`). A rider's record is deactivated.
+- **`true`:** deletes the user, and their rider record if they have one.
+- **`400`:** if you target your own account.
+
+---
+
+## 6. Companies
+
+### `GET /admin/companies`
+
+**Query:** `status`, `search` (name, email or phone), `sortBy`, `sortOrder`, `page`, `limit`.
+
+**Response:** companies, each with `.stats`: `{ totalDrivers, totalDeliveries, completedDeliveries, totalRevenue }`.
+
+### `GET /admin/companies/:companyId`
+
+`{ company, drivers (20), deliveries (20), payments (20), admins }`.
+
+### `PUT /admin/companies/:companyId`
+
+**Body (only these fields are applied):** `status`, `name`, `email`, `contactPhone`, `address`, `notes`.
+- **`status: "suspended"`:** also deactivates all the company's riders.
+- **Notification:** the company's admins are notified.
+
+### `PUT /admin/companies/:companyId/approve`
+
+**Body:** `{ "approve": true | false, "reason": "..." }`. Sets `status` to `active` or `rejected` and notifies the company's admins.
+
+### `PUT /admin/companies/:companyId/bank-details/approve`
+
+No body. Marks the company's bank account verified; its riders' payouts are sent there. Returns `400` if the company hasn't added an account.
+
+### `DELETE /admin/companies/:companyId`
+
+**Body:** `{ "permanent": false }`
+- **`false`** (default): suspends the company and deactivates its riders and users.
+- **`true`:** deletes the company and its riders, and soft-deletes its users.
+
+The company's admins are notified either way.
+
+---
+
+## 7. Deliveries
+
+**Delivery statuses:**
+
+| Status | Meaning |
+|---|---|
+| `created` | Waiting for a rider |
+| `assigned` | A rider is on the way to pickup |
+| `picked_up` | The rider has the item |
+| `delivered` | Dropped off |
+| `completed` | The customer confirmed (in-app payment released) |
+| `cancelled` | Cancelled |
+| `failed` | Couldn't be delivered |
+| `rescue_requested` | The rider asked for help after pickup |
+
+### `GET /admin/deliveries`
+
+**Query:**
+
+| Filter | Values |
+|---|---|
+| `status` | Any status above |
+| `vehicleType` | `bike`, `car`, `van` or `truck` |
+| `customerId`, `driverId`, `companyId` | IDs |
+| `source` | `app` or `partner_api` |
+| `partnerId` | A partner ID |
+| `startDate`, `endDate` | Date range |
+| `search` | Matches reference or tracking number |
+| `sortBy`, `sortOrder`, `page`, `limit` | See [Conventions](#conventions) |
+
+**Response:** deliveries, with customer, rider, company and partner (`businessName`, `contactEmail`) filled in. For the "no rider yet" queue use `?status=created` (see [UNASSIGNED_DELIVERY_FALLBACK_API.md](UNASSIGNED_DELIVERY_FALLBACK_API.md)).
+
+### `GET /admin/deliveries/:deliveryId`
+
+`{ delivery, payment, chatMessages, voiceCalls }`.
+
+Useful fields on `delivery`:
+- **`dispatch.lastRanking`:** the top riders it was offered to, with score, distance, rating and reliability. It shows why each one was chosen.
+- **`driverCancellations`:** riders who accepted and then cancelled.
+- **`redispatchCount`:** how many times it has gone back out to other riders.
+
+### `PUT /admin/deliveries/:deliveryId/assign-driver`
+
+```json
+{ "driverId": "6b0d...", "reassign": false }
+```
+
+Manual dispatch.
+- **Notifications:** the rider and the customer are notified.
+- **Payment:** the payment is linked to the new rider, so the payout goes to them.
+- **Response:** `{ delivery: { _id, referenceId, status, assignedAt }, driver: { _id, name, phone, plateNumber, vehicleType, company } }`.
+
+**Moving it to another rider:** send `"reassign": true`. This only works before pickup. The previous rider is freed and told it was reassigned. Without `reassign` you get `ALREADY_ASSIGNED`.
+
+| Error | When |
+|---|---|
+| `400` | Missing `driverId`, rider not active, or rider already on another delivery |
+| `400 KYC_REQUIRED` | Individual rider hasn't passed identity checks |
+| `400 BANK_ACCOUNT_REQUIRED` | Individual rider has no verified bank account, so they couldn't be paid |
+| `400 COMMISSION_LIMIT_REACHED` | Rider owes too much cash commission |
+| `400 NOT_ASSIGNABLE` | The delivery is picked up, delivered, cancelled, etc. Only `created` or `assigned` deliveries can be assigned |
+| `400 ALREADY_ASSIGNED` | It already has a rider: send `reassign: true` (or it's already that rider) |
+| `404` | Delivery or rider not found |
+
+### `PUT /admin/deliveries/:deliveryId/status`
+
+```json
+{ "status": "delivered", "reason": "Customer confirmed by phone" }
+```
+
+For fixing a delivery stuck in the wrong state.
+- **`status`:** `created`, `assigned`, `picked_up`, `delivered`, `completed` or `failed`.
+- **`reason`:** required.
+- **Times:** the matching time (picked up, delivered, completed) is filled in.
+- **Ending a job:** `delivered`, `completed` or `failed` frees the rider.
+- **Cash deliveries:** marking one delivered records Riderr's commission, as when the rider completes it.
+- **Notifications:** the customer and the rider are notified.
+
+| Error `code` | Meaning |
+|---|---|
+| `INVALID_STATUS` | Not one of the statuses above (`validStatuses` lists them) |
+| `USE_CANCEL_ENDPOINT` | Cancelling isn't done here; see below |
+| `REASON_REQUIRED` | Add a reason |
+| `NO_RIDER` | Assign a rider before moving it past `created` |
+| `DELIVERY_CANCELLED` | A cancelled delivery can't be changed |
+
+### Cancelling: `POST /deliveries/:deliveryId/cancel` (not under `/admin`)
+
+```json
+{ "reason": "Customer requested by phone" }
+```
+
+Admins can cancel any delivery that's created, assigned or picked up. This frees the rider, notifies everyone and queues the customer's refund ([9](#9-payments-and-refunds)). Cancellation fees, as for customers:
+- 10% once a rider is assigned.
+- 20% after pickup.
+
+### `DELETE /admin/deliveries/:deliveryId`
+
+**Body:** `{ "permanent": false, "reason": "Duplicate" }`
+- **`false`** (default): marks it cancelled and hidden.
+- **`true`:** deletes it.
+- **`400 CANCEL_FIRST`:** a rider is on it (`assigned`, `picked_up` or `rescue_requested`), or it's paid. Cancel it first (above), so the rider is freed and the refund is queued.
+
+---
+
+## 8. Rides
+
+These are under `/rides`, not `/admin`; admin only.
+
+| Endpoint | Body | What it does |
+|---|---|---|
+| `GET /rides/admin/all?status=&companyId=&page=&limit=` | | All rides, with customer, company and rider filled in |
+| `GET /rides/:rideId` | | One ride, including `dispatch.lastRanking`, `driverCancellations`, `redispatchCount` and `payment` |
+| `POST /rides/:rideId/assign` | `{ "driverId": "...", "companyId"? }` | Assign a ride to a rider. The rider then confirms it by accepting |
+
+Cancelled paid rides go to the refund queue ([9](#9-payments-and-refunds)).
+
+---
+
+## 9. Payments and refunds
+
+### `GET /admin/payments`
+
+**Query:** `status`, `customerId`, `driverId`, `companyId`, `startDate`, `endDate`, `minAmount`, `maxAmount`, `sortBy`, `sortOrder`, `page`, `limit`.
+
+```json
+{
+  "success": true,
+  "data": [ { "_id": "...", "amount": 2000, "platformFee": 300, "companyAmount": 1700, "status": "successful", "paymentMethod": "card", "deliveryId": "...", "metadata": { "payoutStatus": "paid" } } ],
+  "totals": { "totalAmount": 1900000, "totalPlatformFees": 190000, "totalCompanyRevenue": 1710000 },
+  "pagination": { "total": 950, "page": 1, "limit": 20, "pages": 48 }
+}
+```
+
+**Payment fields:**
+- **`platformFee`:** Riderr's commission.
+- **`companyAmount`:** the rider's or company's share.
+- **`metadata.payoutStatus`:** `paid`, `processing`, `failed`, or missing if not paid out yet.
+
+`GET /admin/payments/:paymentId` returns one payment with its full `auditLog`.
+
+### Refunds are done by hand
+
+When a paid delivery or ride is cancelled, the payment is marked **refund pending**. Riderr doesn't send the money back automatically. Customers are told it takes up to 3 working days.
+
+**Step 1. `GET /admin/refunds?status=pending|refunded|all&page=`**
+
+Pending refunds are listed oldest first.
+
+```json
+{
+  "success": true,
+  "data": {
+    "refunds": [
+      {
+        "paymentId": "6b0e...",
+        "job": { "type": "delivery", "id": "6b0d..." },
+        "customer": { "id": "...", "name": "Customer One", "email": "c@example.com", "phone": "08090000001" },
+        "paidAmount": 2000,
+        "refundAmount": 1800,
+        "cancellationFee": 200,
+        "paymentMethod": "card",
+        "transactionReference": "RIDERR-1764...",
+        "flutterwaveTransactionId": "1234567",
+        "reason": "Delivery RID-123 cancelled by customer: changed my mind",
+        "requestedAt": "2026-11-30T10:00:00.000Z"
+      }
+    ],
+    "totalAmount": 1800,
+    "pagination": { "page": 1, "limit": 20, "total": 1, "pages": 1 }
+  }
+}
+```
+
+`job.type` can also be `commission_overpayment`: a rider paid more commission than they owed. Refund the extra to the rider.
+
+**Step 2. Pay the money back.** Refund the card in the Flutterwave dashboard (search by `transactionReference`), or send a bank transfer.
+
+**Step 3. `POST /admin/refunds/:paymentId/complete`**
+
+```json
+{ "reference": "FLW-REFUND-889", "note": "Refunded from Flutterwave dashboard" }
+```
+
+This marks the payment (and the delivery or ride) as refunded and notifies the customer. A refund can't be recorded twice. Returns `{ paymentId, refund, status }`.
+
+**Notes:**
+- **Pending refunds:** a payment with a refund pending is never paid out to a rider.
+- **Already paid out:** a payment already paid out can't be refunded here. Recover the money from the rider or company first.
+- **Older route:** `POST /admin/payments/:paymentId/refund { amount, reason, reference }` records a refund the same way as `/complete`.
+- **Neither route moves money;** step 2 does.
+
+---
+
+## 10. Commission owed by riders
+
+With cash jobs the rider keeps the whole fare, so Riderr's commission becomes a debt:
+- **Recovered automatically:** it's taken out of the rider's next in-app payout.
+- **Paid by the rider:** riders can also pay it in the app.
+- **Limit:** above ₦5,000 owed (`COMMISSION_OWED_LIMIT`), a rider is taken offline until they pay it down.
+
+### `GET /admin/commissions?page=`
+
+Riders who owe, most owed first:
+
+```json
+{
+  "success": true,
+  "data": {
+    "riders": [ { "driverId": "6b0d...", "name": "Amina Bello Yusuf", "phone": "08012345678", "company": null, "onboardingType": "individual", "owed": 6200, "lastChargedAt": "2026-11-30T18:00:00.000Z" } ],
+    "totalOwed": 48500,
+    "pagination": { "page": 1, "limit": 20, "total": 14, "pages": 1 }
+  }
+}
+```
+
+### `GET /admin/commissions/:driverId`
+
+```json
+{
+  "success": true,
+  "data": {
+    "owed": 6200, "limit": 5000, "overLimit": true,
+    "totalCharged": 9000, "totalDeducted": 2500, "totalPaidByRider": 300, "totalSettledManually": 0,
+    "openJobs": [ { "paymentId": "...", "job": { "type": "delivery", "id": "..." }, "fare": 2000, "commission": 300, "recovered": 0, "status": "owed" } ]
+  }
+}
+```
+
+### `POST /admin/commissions/:driverId/settle`
+
+```json
+{ "amount": 3000, "note": "Paid by bank transfer, ref 7781" }
+```
+
+Records commission a rider paid Riderr outside the app. It's capped at what they owe, and the message says if less was recorded. Returns `recorded` plus the updated summary.
+
+---
+
+## 11. Rider payouts
+
+In-app job earnings (fare minus commission) are sent automatically by Flutterwave transfer:
+- **Who gets paid:** individual riders are paid to their own bank account; company riders' earnings go to the company.
+- **When:** for rides, when the trip completes. For deliveries, when the customer confirms.
+- **Once only:** each payout can only be sent once.
+
+### `GET /admin/payouts?status=failed|processing&page=`
+
+```json
+{
+  "success": true,
+  "data": {
+    "payouts": [
+      { "paymentId": "6b0e...", "job": { "type": "ride", "id": "..." }, "driverId": "...", "companyId": null, "amount": 1700, "status": "failed", "error": "Insufficient balance", "requiresAction": null, "startedAt": "2026-11-30T12:00:00.000Z" }
+    ],
+    "pagination": { "page": 1, "limit": 20, "total": 3, "pages": 1 }
+  }
+}
+```
+
+**What `requiresAction` means:**
+- **`rider_add_bank_account`:** the payout is sent automatically once the rider adds a bank account.
+- **`company_add_bank_account`:** the company needs to add its bank account.
+- **`null`:** fix the cause (for example, top up the Flutterwave balance), then retry.
+
+### `POST /admin/payouts/:paymentId/retry`
+
+```json
+{}
+```
+
+Sends a failed payout again. Returns the transfer result.
+
+**Payouts stuck in `processing`** (the server stopped in the middle of one):
+- **Check first:** in the Flutterwave dashboard, confirm that no transfer went out.
+- **Then retry:** send `{ "confirmedNotSent": true }`.
+- **Without that flag:** you get `409 PAYOUT_IN_PROGRESS`.
+
+Other errors:
+- **`400` "This payout has already been sent":** it was already paid.
+- **`400` with `requiresAction`:** still blocked; see above.
+
+---
+
+## 12. Bonuses: challenges, peak pay, referrals
+
+Bonuses are for individual riders only. They're awarded automatically from completed jobs every 5 minutes, and never twice. Riders withdraw them to their bank account; any commission they owe is deducted first.
+
+### `POST /admin/incentives`
+
+**Daily challenge** (5 jobs a day earns ₦1,000):
+```json
+{ "type": "challenge", "title": "Complete 5 today", "description": "Earn ₦1,000 extra", "target": 5, "period": "daily", "reward": 1000, "startsAt": "2026-12-01T00:00:00+01:00" }
+```
+**Weekly challenge:**
+```json
+{ "type": "challenge", "title": "20 this week", "target": 20, "period": "weekly", "reward": 5000 }
+```
+**Weekend challenge** (only Saturday and Sunday jobs count):
+```json
+{ "type": "challenge", "title": "Weekend 15", "target": 15, "period": "weekly", "daysOfWeek": [0, 6], "reward": 4000 }
+```
+**Campaign** (needs `endsAt`):
+```json
+{ "type": "challenge", "title": "December 100", "target": 100, "period": "campaign", "reward": 25000, "startsAt": "2026-12-01T00:00:00+01:00", "endsAt": "2027-01-01T00:00:00+01:00" }
+```
+**Peak pay** (+₦200 per job in the windows, at most 10 a day per rider):
+```json
+{ "type": "peak_pay", "title": "Evening peak", "perJobBonus": 200, "dailyCapPerRider": 10, "windows": [{ "days": [1,2,3,4,5], "start": "17:00", "end": "20:00" }, { "days": [6], "start": "12:00", "end": "22:00" }] }
+```
+**Referral** (the referrer earns ₦1,500 when the new rider completes 10 jobs):
+```json
+{ "type": "referral", "title": "Refer a rider", "reward": 1500, "referralJobsRequired": 10 }
+```
+
+**Field rules:**
+- **Days:** `0` = Sunday to `6` = Saturday.
+- **Times:** `"HH:mm"`, Nigeria time. A window whose end is before its start runs past midnight.
+- **Options for any type:**
+  - `jobTypes`: `["delivery"]`, `["ride"]` or both (the default).
+  - `zone`: `{ "name", "lat", "lng", "radiusKm" }`, so only jobs picked up there count.
+  - `startsAt`: defaults to now.
+  - `endsAt` and `active`.
+- **Response:** `201` with the programme.
+- **Bad input:** `400 INVALID_INCENTIVE`, with `message` naming the field.
+
+| Endpoint | What it does |
+|---|---|
+| `GET /admin/incentives?type=&active=` | All programmes, each with `stats: { totalAwarded, ridersRewarded, rewardsByStatus }` |
+| `GET /admin/incentives/:id` | One programme with stats |
+| `PATCH /admin/incentives/:id` | Change any field except `type`. `{ "active": false }` stops it |
+| `POST /admin/incentives/evaluate` | Award earned bonuses now instead of waiting up to 5 minutes. Returns `{ challenge, peak_pay, referral }` counts |
+| `GET /admin/rider-rewards?status=&driverId=&incentiveId=&page=&limit=` | Rewards with the rider's name and phone. `status`: `available`, `withdrawing`, `paid` or `cancelled` |
+| `POST /admin/rider-rewards/:id/cancel` | `{ "reason": "Self-ordered deliveries" }`. Only rewards not yet withdrawn (`NOT_CANCELLABLE` otherwise; `REASON_REQUIRED` without a reason) |
+| `GET /admin/rider-withdrawals?status=paid\|failed\|processing` | Bonus withdrawals, with the amount, commission deducted, amount sent, bank (last 4 digits) and error |
+
+**Watch for abuse.** Riders could order their own deliveries to hit targets. Look for the same customer appearing again and again on one rider's jobs, and cancel those rewards before they're withdrawn. A `dailyCapPerRider` on peak pay limits the damage.
+
+---
+
+## 13. Support tickets and chat
+
+### Support tickets
+
+| Endpoint | Body | What it does |
+|---|---|---|
+| `GET /admin/support-tickets?status=&priority=&issueType=&search=&page=` | | Tickets. `search` matches ID, title or description |
+| `GET /admin/support-tickets/:ticketId` | | One ticket |
+| `PUT /admin/support-tickets/:ticketId` | `{ status?, priority?, assignedTo?, response?, internalNotes? }` | Reply, assign or close. `status: "resolved"` records who resolved it and when. The user is notified when the status or response changes; `response` becomes the notification text |
+
+### Chat with users
+
+These are under `/admin-chat`, not `/admin`; `/admin/chat/...` works as an alias.
+
+| Endpoint | Body | What it does |
+|---|---|---|
+| `GET /admin-chat/conversations` | | Chats with users |
+| `GET /admin-chat/admin-unread` | | Unread count for admins |
+| `GET /admin-chat/users/:userId/messages` | | Messages with one user |
+| `POST /admin-chat/messages` | `{ "userId": "...", "message": "...", "messageType": "text" }` | Send a message |
+| `PUT /admin-chat/users/:userId/mark-read` | | Mark a conversation read |
+| `DELETE /admin-chat/messages/:messageId` | | Delete a message |
+
+---
+
+## 14. Notifications, system and export
+
+### `POST /admin/notifications/bulk`
+
+```json
+{ "title": "Heavy rain today", "message": "Ride carefully. Peak pay is on until 8pm.", "roles": ["driver"], "type": "announcement" }
+```
+
+Sends a push and in-app message.
+- **Who gets it:** the users in `userIds` if given, otherwise everyone with one of `roles`.
+- **Careful:** with **neither, every active user gets it**.
+- **`targetRole`:** the old Swagger docs mention it, but it isn't used.
+- **Response:** `{ recipientCount }`.
+
+### `GET /admin/export/:dataType?startDate=&endDate=`
+
+- **`dataType`:** `users`, `drivers`, `deliveries` or `payments`. Anything else returns `400`.
+- **Response:** `{ dataType, format, count, data: [...] }`.
+- **Always JSON:** the result is JSON whatever `format` says. Convert to CSV in the dashboard if needed.
+
+### `GET /admin/system/stats`
+
+Counts per collection: `{ users, drivers, companies, deliveries, payments, supportTickets, chatMessages, voiceCalls }`.
+
+---
+
+## 15. Partners
+
+Partner (business API) accounts: create, list, suspend, activate, and regenerate API secrets under `/admin/partners/...`. Documented separately: [PARTNER_ADMIN_API.md](PARTNER_ADMIN_API.md). Their deliveries appear in [Deliveries](#7-deliveries) with `source=partner_api`.
+
+---
+
+## 16. Error codes
+
+| Code | HTTP | Where |
+|---|---|---|
+| `INVALID_ID` | 400 | Any URL with an ID |
+| `INVALID_STATUS`, `USE_CANCEL_ENDPOINT`, `REASON_REQUIRED`, `NO_RIDER`, `DELIVERY_CANCELLED` | 400 | Delivery status |
+| `NOT_ASSIGNABLE`, `ALREADY_ASSIGNED`, `KYC_REQUIRED`, `BANK_ACCOUNT_REQUIRED`, `COMMISSION_LIMIT_REACHED` | 400 | Assign rider |
+| `CANCEL_FIRST` | 400 | Delete delivery |
+| `PAYOUT_IN_PROGRESS` | 409 | Payout retry (needs `confirmedNotSent`) |
+| `INVALID_INCENTIVE` | 400 | Create or edit a bonus programme |
+| `NOT_CANCELLABLE`, `REASON_REQUIRED` | 400 | Cancel a reward |
+| (message only) | 400 | KYC decisions: wrong status filter, already approved or rejected, missing note |
+| (no code) | 401 / 403 | Missing token / not an admin |
+
+---
+
+## 17. Known limitations
+
+**Still open:**
+1. **Export is JSON only.** `format=csv` is accepted but ignored.
+2. **Bulk notification with no `userIds` or `roles` goes to everyone.** The dashboard should always send one, or ask "send to everyone?" first.
+3. **Admin password reset doesn't email the user** (`sendEmail` does nothing). Tell them the new password yourself.
+
+**Fixed (these were listed as gaps before):**
+- **Approving a rider** now sets `approvalStatus`, the field dispatch and assignment read, as well as `verificationStatus`.
+- **Reassigning a delivery** works with `reassign: true`. Before, the reassignment code could never run.
+- **Changing a delivery's status** only accepts real statuses. Before, it accepted names like `driver_assigned` or `in_transit` that failed when saved, and wrote to the wrong time fields. Cancelling now goes through the cancel endpoint, so the refund is queued.
+- **Deleting a delivery** checks the real statuses. Before, an assigned or paid delivery could be deleted, leaving the rider stuck or skipping the refund.
+- **Refunds:** `POST /admin/payments/:paymentId/refund` records a manual refund properly (same as `/refunds/:paymentId/complete`). Money is still refunded in Flutterwave by hand.
+- **Suspending yourself:** admins can no longer suspend their own account, and malformed IDs are rejected (`INVALID_ID`) everywhere.
+- **Notifications:** riders and users now actually receive admin notifications (approved, rejected, suspended, account updates, delivery status changes). Before, many of them failed silently because of an invalid notification type.
