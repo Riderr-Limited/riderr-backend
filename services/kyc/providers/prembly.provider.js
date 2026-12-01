@@ -21,6 +21,7 @@
 //
 // Parsing is defensive: a missing or unexpected field means NOT passed (the
 // service then fails the check or sends it to manual review), never passed.
+import { alertAdmins } from "../alerts.js";
 
 const BASE_URL = () => (process.env.PREMBLY_BASE_URL || "https://api.prembly.com").replace(/\/$/, "");
 const livenessThreshold = () => {
@@ -77,16 +78,24 @@ const post = async (path, body) => {
 const succeeded = (j) => j?.status === true && String(j?.response_code) === "00";
 
 // "Not found" from Prembly: response_code "01", or a message saying so.
+// Account problems (empty wallet, rejected key) are never "NIN not found",
+// whatever response code comes with them: that would cost the rider an attempt.
+const isAccountProblem = (r) =>
+  [401, 402, 403].includes(r.status) || /insufficient|wallet|balance/i.test(`${r.json?.message || ""} ${r.json?.detail || ""}`);
+
 const isNotFound = (r) =>
-  String(r.json?.response_code) === "01" ||
-  /not\s*found|no\s*record|does\s*not\s*exist|invalid\s*nin/i.test(`${r.json?.message || ""} ${r.json?.detail || ""}`);
+  !isAccountProblem(r) &&
+  (String(r.json?.response_code) === "01" ||
+    /not\s*found|no\s*record|does\s*not\s*exist|invalid\s*nin/i.test(`${r.json?.message || ""} ${r.json?.detail || ""}`));
 
 const failure = (what, r) => {
   const msg = r.json?.message || r.json?.detail || "no details";
   if (r.status === 401 || r.status === 403) {
+    alertAdmins("Prembly", "key");
     return unavailable(`${what}: key rejected (HTTP ${r.status}): ${msg}`, r.status);
   }
   if (r.status === 402 || /insufficient|wallet|balance/i.test(msg)) {
+    alertAdmins("Prembly", "wallet");
     return unavailable(`${what}: Prembly wallet needs funding (HTTP ${r.status}): ${msg}`, r.status);
   }
   return unavailable(`${what} failed (HTTP ${r.status}, code ${r.json?.response_code ?? "?"}): ${msg}`, r.status);
@@ -136,7 +145,7 @@ export default {
     const r = await post(PATHS.liveness, { image: stripDataUrl(selfieBase64) });
     if (!succeeded(r.json)) {
       // A clear "not a live face" answer is a result, not an outage.
-      if (r.status < 500 && r.json && r.status !== 401 && r.status !== 403 && r.status !== 402) {
+      if (r.status < 500 && r.json && !isAccountProblem(r)) {
         return { live: false, score: toUnit(r.json?.data?.confidence) ?? 0, providerRef: ref(r.json) };
       }
       throw failure("liveness", r);
