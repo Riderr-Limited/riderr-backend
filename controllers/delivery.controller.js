@@ -334,10 +334,18 @@ export const getNearbyDeliveryRequests = async (req, res) => {
       });
     }
 
+    // Same reasons as the ride list, so the app knows which screen to show.
+    if (!driver.isKycCleared()) {
+      return res.status(403).json({ success: false, message: "Complete identity verification first", code: "KYC_REQUIRED" });
+    }
+    const block = workBlock(driver);
+    if (block) return res.status(403).json(block);
+
     // Check if driver is available
     if (!driver.isOnline || !driver.isAvailable || driver.currentDeliveryId) {
       return res.status(400).json({
         success: false,
+        code: "NOT_AVAILABLE",
         message: "You're not available to accept new deliveries right now",
         reasons: {
           offline: !driver.isOnline ? "You need to be online" : null,

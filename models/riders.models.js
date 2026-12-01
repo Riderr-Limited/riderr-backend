@@ -270,7 +270,8 @@ const DriverSchema = new mongoose.Schema(
             "road_worthiness",
             "profile_photo",
             "vehicle_photo",
-            "background_check"
+            "background_check",
+            "id_card"
           ],
           required: true
         },
@@ -580,7 +581,10 @@ DriverSchema.methods.updateLocation = async function(latitude, longitude, addres
 
 // Toggle online status
 DriverSchema.methods.goOnline = async function() {
-  if (!this.canAcceptRides) {
+  // canAcceptRides also requires being online already, so it can't be the
+  // check for going online: use the conditions that actually matter here.
+  const mayGoOnline = this.isKycCleared() && this.isActive && this.approvalStatus !== 'rejected' && !this.isSuspended;
+  if (!mayGoOnline) {
     throw new Error('Driver cannot go online. Check verification and approval status.');
   }
   

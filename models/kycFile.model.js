@@ -7,7 +7,8 @@ import mongoose from "mongoose";
 const kycFileSchema = new mongoose.Schema(
   {
     driverId: { type: mongoose.Schema.Types.ObjectId, ref: "Driver", required: true, index: true },
-    kind: { type: String, enum: ["selfie"], required: true },
+    kind: { type: String, enum: ["selfie", "document"], required: true },
+    docType: String, // for kind "document": driver_license, vehicle_photo, ...
     contentType: { type: String, default: "image/jpeg" },
     size: Number, // bytes before encryption
     iv: { type: Buffer, required: true },

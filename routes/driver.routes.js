@@ -5,6 +5,8 @@
  *   description: Driver profile, status, deliveries & earnings
  */
 import express from 'express';
+import multer from 'multer';
+import { UPLOAD_FIELDS as DOC_UPLOAD_FIELDS, MAX_BYTES as DOC_MAX_BYTES } from '../services/rider/documents.service.js';
 import {
   getDriverProfile,
   updateDriverProfile,
@@ -15,6 +17,7 @@ import {
   getCurrentDelivery,
   getDriverEarnings,
   getDriverEarningsHistory,
+  getMyDocuments,
   getDriverStats,
   getDriverDeliveries,
   getDeliveryRequests,
@@ -88,7 +91,21 @@ router.put('/profile', updateDriverProfile);
  *       200:
  *         description: Documents uploaded
  */
-router.post('/documents', handleUploadError, uploadDriverDocuments);
+// Files are kept in memory and stored encrypted in the database (not on disk).
+const documentUpload = multer({ storage: multer.memoryStorage(), limits: { fileSize: DOC_MAX_BYTES, files: 7 } })
+  .fields(DOC_UPLOAD_FIELDS.map((name) => ({ name, maxCount: 1 })));
+const uploadDocuments = (req, res, next) =>
+  documentUpload(req, res, (err) => {
+    if (!err) return next();
+    const message = err.code === "LIMIT_FILE_SIZE" ? "Each file must be under 8 MB" : err.code === "LIMIT_UNEXPECTED_FILE" ? `Unknown field "${err.field}". Use: ${DOC_UPLOAD_FIELDS.join(", ")}` : err.message;
+    res.status(400).json({ success: false, code: "INVALID_FILE", message });
+  });
+const flattenFiles = (req, res, next) => {
+  req.files = req.files && !Array.isArray(req.files) ? Object.values(req.files).flat() : req.files || [];
+  next();
+};
+router.get('/documents', getMyDocuments);
+router.post('/documents', uploadDocuments, flattenFiles, uploadDriverDocuments);
 
 /**
  * @swagger
