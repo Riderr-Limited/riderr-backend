@@ -4,6 +4,23 @@ import { Expo } from "expo-server-sdk";
 
 const expo = new Expo();
 
+// Many callers pass a specific name (e.g. "driver_approved") as `type`, which
+// the Notification model only allows as one of a few categories. Those used
+// to fail validation and the user was never notified. Keep the specific
+// name in data.type and file it under the closest category instead.
+const TYPES = new Set(Notification.schema.path("type").enumValues);
+const SUBTYPES = new Set(Notification.schema.path("subType")?.enumValues || []);
+const categoryFor = (name) => {
+  const n = String(name || "");
+  if (/payment|refund|payout|commission|earning|settle|transfer|funds|virtual|nuban|account_number/.test(n)) return "payment";
+  if (/delivery|errand|pod|rescue|ride|parcel|package|pickup|dispute/.test(n)) return "delivery";
+  if (/password|security|login/.test(n)) return "security";
+  if (/company/.test(n)) return "company";
+  if (/driver|rider|reward|shift|pause|referral/.test(n)) return "driver";
+  return "system";
+};
+const PRIORITIES = new Set(["low", "medium", "high", "urgent"]);
+
 /**
  * Save notification to DB and optionally send push
  */
@@ -20,6 +37,16 @@ export const sendNotification = async ({
   sendPush = true,
 }) => {
   try {
+    data = { ...(data || {}) };
+    if (type && !TYPES.has(type)) {
+      if (!data.type) data.type = type;
+      type = categoryFor(type);
+    }
+    if (subType && !SUBTYPES.has(subType)) {
+      if (!data.subType) data.subType = subType;
+      subType = undefined;
+    }
+    if (!PRIORITIES.has(priority)) priority = "medium";
     const notification = await Notification.create({
       userId,
       type,

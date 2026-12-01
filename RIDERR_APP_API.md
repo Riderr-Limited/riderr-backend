@@ -33,7 +33,7 @@ Part 1: Rider app
 16. [Rider error codes](#rider-error-codes)
 
 Part 2: [Customer app changes](#part-2-customer-app-changes)
-Part 3: [Admin endpoints](#part-3-admin-endpoints)
+Part 3: [Admin endpoints](#part-3-admin-endpoints) (full reference: [ADMIN_API.md](ADMIN_API.md))
 Part 4: [Server settings](#part-4-server-settings)
 
 **Who is this for?** *Individual (solo) riders* sign up themselves and go through identity checks; they're paid into their own bank account. *Company riders* are added by a delivery company, which vouches for them and receives their pay. They skip identity checks, bank accounts, bonuses and referrals. Everything else works the same for both.
@@ -85,7 +85,7 @@ Part 4: [Server settings](#part-4-server-settings)
 | `GET /auth/me` | | The logged-in user |
 | `PUT /auth/profile` | `{ "name": "..." }` | Use this to fix the name after `NIN_NAME_MISMATCH` |
 | `POST /auth/forgot-password`, `POST /auth/reset-password` | | As before |
-| `PUT /notifications/push-token` | `{ "token": "<FCM token>", "platform": "android" \| "ios" }` | Call after login so the rider gets push notifications |
+| `PUT /notifications/push-token` | `{ "token": "ExponentPushToken[...]", "platform": "android" \| "ios" }` | Call after login. Pushes are sent through **Expo**, so register the Expo push token (`getExpoPushTokenAsync`), not a raw FCM/APNs token |
 
 ---
 
@@ -934,6 +934,8 @@ The rider also gets KYC updates (a guarantor confirmed, declined or failed; appr
 ---
 
 # Part 3: Admin endpoints
+
+> The full admin reference, with every endpoint, request and response for the dashboard, is **[ADMIN_API.md](ADMIN_API.md)**. Below is a summary of the parts tied to the rider features.
 
 All need an admin token.
 
