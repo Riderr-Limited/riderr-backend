@@ -23,6 +23,7 @@ import { riderKycRouter, guarantorRouter, adminKycRouter } from "./kyc.routes.js
 import { authenticate } from "../middlewares/auth.middleware.js";
 import { getActiveCompanies } from "../controllers/company.controller.js";
 import { validateObjectIds } from "../middlewares/validateObjectIds.js";
+import documentsRoutes from "./documents.routes.js";
 
 const router = express.Router();
 validateObjectIds(router);
@@ -75,6 +76,7 @@ router.use("/voice-call", voiceCallRoutes);
 router.use("/v1/support", supportTicketRoutes);
 router.use("/rescue", rescueRoutes);
 router.use("/rider", riderRoutes);
+router.use("/documents", documentsRoutes); // rider document files (private)
 
 // Public companies list  for customer to pick a company before creating order
 router.get("/companies", authenticate, getActiveCompanies);

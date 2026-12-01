@@ -1,5 +1,7 @@
 # Riderr API guide: rider app, customer app and admin
 
+> **Building the riderr.ng website?** See [WEB_APP_API.md](WEB_APP_API.md): the same endpoints, plus the company portal and what's different in a browser.
+
 Everything the apps need, in the order a rider uses it: sign up, verify identity, add a bank account, go online, take jobs, get paid, and the earnings, bonus and performance screens. After that come the customer-app changes and the admin endpoints.
 
 **Conventions**
@@ -41,6 +43,8 @@ Part 4: [Server settings](#part-4-server-settings)
 ---
 
 # Part 1: Rider app
+
+> **The complete rider reference is [DRIVER_API.md](DRIVER_API.md):** sign-up to payout, including documents, profile, errands, chat and calls. This part is kept for the full example responses it links to.
 
 ## 1. Sign up and log in
 
@@ -118,7 +122,8 @@ Call this after login and whenever the rider opens the app. It tells you which o
 |---|---|
 | `submit_nin` | NIN entry with a consent checkbox ([3.1](#31-nin)) |
 | `submit_selfie` | Camera, front-facing, live capture only, not the gallery ([3.2](#32-selfie)) |
-| `add_guarantors` | Guarantor form ([3.3](#33-guarantors)) |
+| `submit_vehicle` | Vehicle photo and registration papers ([DRIVER_API.md §5.3](DRIVER_API.md#53-vehicle)) |
+| `add_guarantors` | Only if guarantors are switched back on ([3.3](#33-guarantors)) |
 | `await_review` | "We're reviewing your application" |
 | `add_bank_account` | Approved; now add a bank account ([4](#4-bank-account)) |
 | `contact_support` | Rejected: show `rejectionReason` |
@@ -136,8 +141,10 @@ Call this after login and whenever the rider opens the app. It tells you which o
 Individual riders pass four checks before they can work:
 1. **NIN:** it must exist with NIMC, and the name on it must match the account name.
 2. **Selfie:** a live selfie, matched against the NIN photo.
-3. **Two guarantors:** each one confirms through a link.
+3. **Vehicle:** a vehicle photo (plate visible) and the registration papers: `POST /kyc/vehicle` ([DRIVER_API.md §5.3](DRIVER_API.md#53-vehicle)).
 4. **Admin approval:** a Riderr admin approves the application.
+
+**Guarantors are switched off for now.** Section 3.3 only applies if Riderr turns them back on.
 
 **Provider:** the checks run through Prembly. If Prembly is unreachable, the rider gets `503 KYC_PROVIDER_UNAVAILABLE` ("try again in a few minutes"), and the failed try **doesn't** use up an attempt.
 

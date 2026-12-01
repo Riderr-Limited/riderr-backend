@@ -334,10 +334,18 @@ export const getNearbyDeliveryRequests = async (req, res) => {
       });
     }
 
+    // Same reasons as the ride list, so the app knows which screen to show.
+    if (!driver.isKycCleared()) {
+      return res.status(403).json({ success: false, message: "Complete identity verification first", code: "KYC_REQUIRED" });
+    }
+    const block = workBlock(driver);
+    if (block) return res.status(403).json(block);
+
     // Check if driver is available
     if (!driver.isOnline || !driver.isAvailable || driver.currentDeliveryId) {
       return res.status(400).json({
         success: false,
+        code: "NOT_AVAILABLE",
         message: "You're not available to accept new deliveries right now",
         reasons: {
           offline: !driver.isOnline ? "You need to be online" : null,
@@ -4136,5 +4144,59 @@ export const assignCompanyToDelivery = async (req, res) => {
   } catch (error) {
     console.error(" assignCompanyToDelivery error:", error);
     res.status(500).json({ success: false, message: "Failed to assign company to delivery" });
+  }
+};
+
+/**
+ * @desc    "Search again": put a delivery that's still waiting for a rider back
+ *          out to riders, starting with the best-ranked again. For when nobody
+ *          accepted (e.g. riders came online since).
+ * @route   POST /api/deliveries/:deliveryId/retry-search
+ * @access  Private (the customer who booked it)
+ */
+export const retryDeliverySearch = async (req, res) => {
+  try {
+    const delivery = await Delivery.findOne({ _id: req.params.deliveryId, customerId: req.user._id });
+    if (!delivery) return res.status(404).json({ success: false, message: "Delivery not found" });
+    if (delivery.status !== "created" || delivery.driverId) {
+      return res.status(400).json({ success: false, code: "NOT_SEARCHING", message: "This delivery isn't waiting for a rider" });
+    }
+    const isCash = delivery.payment?.method === "cash";
+    if (!isCash && delivery.payment?.status !== "paid") {
+      return res.status(400).json({ success: false, code: "PAYMENT_REQUIRED", message: "Complete the payment first; the delivery is sent to riders once it's paid" });
+    }
+    const RETRY_SECONDS = 60;
+    const startedAt = delivery.dispatch?.startedAt;
+    if (startedAt && Date.now() - new Date(startedAt).getTime() < RETRY_SECONDS * 1000) {
+      return res.status(429).json({ success: false, code: "RETRY_TOO_SOON", message: "We're still searching. Try again in a minute.", retryAfterSeconds: RETRY_SECONDS });
+    }
+
+    // Start over: riders who simply declined get another chance (they may be
+    // free now); riders who accepted and then cancelled stay excluded.
+    const reset = await Delivery.findOneAndUpdate(
+      { _id: delivery._id, status: "created", driverId: null },
+      {
+        $set: {
+          "dispatch.startedAt": null,
+          "dispatch.wave": 0,
+          "dispatch.nextWaveAt": null,
+          "dispatch.openToAll": false,
+          "dispatch.notifiedDriverIds": [],
+          rejectedByDrivers: (delivery.rejectedByDrivers || []).filter((r) => /^Cancelled after accepting/.test(r.reason || "")),
+        },
+      },
+      { new: true }
+    );
+    if (!reset) return res.status(400).json({ success: false, code: "NOT_SEARCHING", message: "This delivery isn't waiting for a rider" });
+
+    const result = await startDispatch(reset, req.app.get("io"));
+    res.status(200).json({
+      success: true,
+      message: result.candidateCount ? `Searching again: ${result.notifiedCount} rider(s) notified` : "No riders are available nearby right now. Try again shortly.",
+      data: { deliveryId: reset._id, ridersNearby: result.candidateCount, notified: result.notifiedCount },
+    });
+  } catch (error) {
+    console.error(" Retry delivery search error:", error);
+    res.status(500).json({ success: false, message: "Failed to search again" });
   }
 };

@@ -6,8 +6,10 @@ Riderr lets **individuals** (people without a company) sign up as riders. Before
 
 1. **NIN check:** the NIN must exist on NIMC, and the name on it must match the account name.
 2. **Selfie check:** a live selfie, checked for liveness and matched against the NIN photo.
-3. **2 guarantors:** each one confirms through a link: phone OTP, then their own NIN.
-4. **Admin approval:** a Riderr admin reviews everything and approves or rejects.
+3. **Vehicle:** a vehicle photo (plate visible) and the registration papers, checked by the admin. `POST /api/kyc/vehicle`, fields `vehicle_photo` and `vehicle_registration` (see [DRIVER_API.md §5.3](DRIVER_API.md#53-vehicle)).
+4. **Admin approval:** a Riderr admin reviews everything and approves or rejects. Then the rider adds a bank account.
+
+**Guarantors are switched off** (`KYC_REQUIRED_GUARANTORS=0`, the default). Set it to `2` to require them again; the guarantor sections below then apply.
 
 **Company riders skip all of this.** Their company vouches for them, and nothing about them has changed. Riders who were already verified stay verified.
 
@@ -195,7 +197,8 @@ On the NIN check, compare `kyc.nin.providerName` (the name NIMC returned) with t
 | `DOJAH_BASE_URL` | | `https://sandbox.dojah.io` | Use `https://api.dojah.io` for live |
 | `KYC_ALLOW_MOCK` | | `false` | The mock is **blocked in production** unless this is `true` |
 | `KYC_GUARANTOR_LINK_BASE_URL` | | `FRONTEND_URL` | The site that hosts `/guarantor/:token` |
-| `KYC_REQUIRED_GUARANTORS` | | `2` | |
+| `KYC_REQUIRED_GUARANTORS` | | `0` | Guarantors off. `2` switches them back on |
+| `KYC_VEHICLE_DOCS` | | `vehicle_photo,vehicle_registration` | Documents the vehicle step needs. Add `driver_license` to require a licence too |
 | `KYC_MAX_NIN_ATTEMPTS` / `KYC_MAX_FACE_ATTEMPTS` | | `3` | Each attempt is a paid provider call |
 | `KYC_FACE_MATCH_THRESHOLD` | | `0.8` | Scores 0.6 up to this go to manual review |
 | `KYC_MAX_RIDERS_PER_GUARANTOR` | | `2` | |

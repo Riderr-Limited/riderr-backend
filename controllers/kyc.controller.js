@@ -29,6 +29,7 @@ const handle = (fn) => async (req, res) => {
 export const getMyKycStatus = handle((req) => kyc.getStatus(req.user._id));
 export const submitNin = handle((req) => kyc.submitNin(req.user, req.body, req.ip));
 export const submitSelfie = handle((req) => kyc.submitSelfie(req.user, req.file));
+export const submitVehicle = handle((req) => kyc.submitVehicle(req.user, req.files || [], req.body || {}));
 export const addGuarantors = handle((req) => kyc.addGuarantors(req.user, req.body.guarantors));
 export const regenerateGuarantorLink = handle((req) => kyc.regenerateGuarantorLink(req.user, req.params.guarantorId));
 export const removeGuarantor = handle((req) => kyc.removeGuarantor(req.user, req.params.guarantorId));

@@ -25,7 +25,10 @@ router.get('/profile', getRiderProfile);
 // ================== DELIVERY RIDER ROUTES ==================
 router.get('/nearby', getNearbyRiders);
 router.patch('/location', updateRiderLocation);
-router.patch('/online-status', toggleRiderOnlineStatus);
+// Same checks as POST /api/driver/online-status (identity, bank account,
+// commission, company approval). The old handler required document fields
+// that don't exist, so nobody could go online through it.
+router.patch('/online-status', toggleDriverOnlineStatus);
 
 // ================== RIDE DRIVER ROUTES ==================
 router.get('/drivers/nearby', getNearbyDrivers);

@@ -3,7 +3,10 @@
 // Company riders are vouched for by their company and never go through this.
 //
 // Flow:  consent + NIN  ->  selfie (liveness + match to NIN photo)  ->
-//        2 guarantors confirm (phone OTP + their own NIN)  ->  admin approves
+//        vehicle documents (checked by the admin)  ->  admin approves  ->
+//        bank account.
+// Guarantors (phone OTP + their own NIN) are off unless
+// KYC_REQUIRED_GUARANTORS is set above 0.
 import fs from "fs/promises";
 import path from "path";
 import { fileURLToPath } from "url";
@@ -16,6 +19,7 @@ import { sendNotification } from "../../utils/notification.js";
 import KycFile from "../../models/kycFile.model.js";
 import { encrypt, decrypt, encryptBuffer, decryptBuffer, hashIdentifier, generateToken, sha256 } from "../../utils/kycCrypto.js";
 import { getKycProvider, kycConfig } from "./index.js";
+import { saveDocuments, UPLOAD_FIELDS } from "../rider/documents.service.js";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 // Outside /uploads, which index.js serves publicly. Never expose this folder.
@@ -113,8 +117,9 @@ const assertEditable = (driver) => {
 const recomputeStatus = (driver) => {
   const k = driver.kyc;
   if (["approved", "rejected"].includes(k.status)) return;
-  const ok = (s) => s === "passed" || s === "manual_review";
-  if (ok(k.nin.status) && ok(k.face.status) && k.guarantors.status === "passed") {
+  const v = syncVehicle(driver);
+  const ok = okCheck;
+  if (ok(k.nin.status) && ok(k.face.status) && ["pending", "passed"].includes(v.status) && guarantorsOk(k)) {
     if (k.status !== "pending_review") {
       k.status = "pending_review";
       k.submittedAt = new Date();
@@ -136,6 +141,46 @@ const refreshGuarantorSummary = async (driver) => {
 
 const guarantorLink = (token) => `${kycConfig().publicAppUrl}/guarantor/${token}`;
 
+const guarantorsOk = (k) => kycConfig().requiredGuarantors === 0 || k.guarantors.status === "passed";
+const okCheck = (s) => s === "passed" || s === "manual_review";
+
+/** Vehicle step, worked out from the rider's documents (KYC_VEHICLE_DOCS). */
+export const vehicleState = (driver) => {
+  const required = kycConfig().vehicleDocs;
+  const docs = (driver.documents || []).filter((d) => required.includes(d.type));
+  const missing = required.filter((t) => !docs.some((d) => d.type === t));
+  const rejected = docs.filter((d) => !d.verified && d.rejectionReason);
+  let status = "pending";
+  if (rejected.length) status = "failed";
+  else if (missing.length) status = "not_started";
+  else if (docs.every((d) => d.verified)) status = "passed";
+  return {
+    status,
+    required,
+    missing,
+    failureReason: rejected.length ? rejected.map((d) => `${d.type.replace(/_/g, " ")}: ${d.rejectionReason}`).join("; ") : undefined,
+    documents: docs.map((d) => ({ type: d.type, url: d.url, verified: !!d.verified, uploadedAt: d.uploadedAt, rejectionReason: d.rejectionReason || null })),
+    details: {
+      vehicleType: driver.vehicleType,
+      plateNumber: driver.plateNumber,
+      vehicleColor: driver.vehicleColor,
+      vehicleMake: driver.vehicleMake || null,
+      vehicleModel: driver.vehicleModel || null,
+      vehicleYear: driver.vehicleYear || null,
+    },
+  };
+};
+
+const syncVehicle = (driver) => {
+  const v = vehicleState(driver);
+  const kv = driver.kyc.vehicle;
+  kv.status = v.status;
+  kv.failureReason = v.failureReason;
+  if (v.status === "pending" && !kv.submittedAt) kv.submittedAt = new Date();
+  if (v.status === "passed" && !kv.verifiedAt) kv.verifiedAt = new Date();
+  return v;
+};
+
 // ---------------------------------------------------------------------------
 // rider: status
 // ---------------------------------------------------------------------------
@@ -155,13 +200,15 @@ export const getStatus = async (userId) => {
   // Individual riders are paid to their own account, so it's part of onboarding
   // (it needs the NIN name, so it comes after the NIN check).
   const hasBank = !!(driver.bankDetails?.accountNumber && driver.bankDetails?.verified);
+  const vehicle = vehicleState(driver);
 
   let nextStep = null;
   if (k.status === "approved") nextStep = hasBank ? null : "add_bank_account";
   else if (k.status === "rejected") nextStep = "contact_support";
   else if (!["passed", "manual_review"].includes(k.nin.status)) nextStep = "submit_nin";
   else if (!["passed", "manual_review"].includes(k.face.status)) nextStep = "submit_selfie";
-  else if (k.guarantors.status !== "passed") nextStep = "add_guarantors";
+  else if (!["pending", "passed"].includes(vehicle.status)) nextStep = "submit_vehicle";
+  else if (!guarantorsOk(k)) nextStep = "add_guarantors";
   else nextStep = "await_review";
 
   return {
@@ -184,8 +231,9 @@ export const getStatus = async (userId) => {
         attemptsLeft: Math.max(0, maxFaceAttempts - k.face.attempts),
         failureReason: k.face.failureReason
       },
+      vehicle: { ...vehicle, endpoint: "/api/kyc/vehicle" },
       guarantors: {
-        status: k.guarantors.status,
+        status: requiredGuarantors === 0 ? "not_required" : k.guarantors.status,
         required: requiredGuarantors,
         confirmed: k.guarantors.confirmedCount,
         list: guarantors.map((g) => ({
@@ -369,7 +417,71 @@ export const submitSelfie = async (user, file) => {
 };
 
 // ---------------------------------------------------------------------------
-// rider: step 3, guarantors
+// rider: step 3, vehicle
+// ---------------------------------------------------------------------------
+
+const VEHICLE_TYPES = ["bike", "car", "van", "truck"];
+
+/**
+ * Vehicle documents (multipart, same fields as POST /api/driver/documents)
+ * and, optionally, corrected vehicle details. An admin checks them with the
+ * rest of the application.
+ */
+export const submitVehicle = async (user, files = [], body = {}) => {
+  const driver = await loadIndividualDriver(user._id);
+  assertEditable(driver);
+  const k = driver.kyc;
+  if (!okCheck(k.nin.status)) throw new KycError("Verify your NIN first", 400, "NIN_REQUIRED");
+  if (!okCheck(k.face.status)) throw new KycError("Take your selfie first", 400, "SELFIE_REQUIRED");
+
+  // Vehicle details the rider may correct here.
+  const set = {};
+  if (body.vehicleType !== undefined) {
+    if (!VEHICLE_TYPES.includes(body.vehicleType)) throw new KycError("vehicleType must be bike, car, van or truck", 400, "INVALID_VEHICLE");
+    set.vehicleType = body.vehicleType;
+  }
+  if (body.plateNumber !== undefined) {
+    const plate = String(body.plateNumber).toUpperCase().trim();
+    if (plate.length < 5) throw new KycError("Enter a valid plate number", 400, "INVALID_VEHICLE");
+    if (await Driver.exists({ plateNumber: plate, _id: { $ne: driver._id } })) {
+      throw new KycError("That plate number is registered to another rider", 409, "PLATE_IN_USE");
+    }
+    set.plateNumber = plate;
+  }
+  for (const f of ["vehicleColor", "vehicleMake", "vehicleModel"]) {
+    if (body[f] !== undefined) set[f] = String(body[f]).trim().slice(0, 40);
+  }
+  if (body.vehicleYear !== undefined) {
+    const y = Number(body.vehicleYear);
+    if (!Number.isInteger(y) || y < 1980 || y > new Date().getFullYear() + 1) throw new KycError("Enter a valid vehicle year", 400, "INVALID_VEHICLE");
+    set.vehicleYear = y;
+  }
+
+  const hasDocs = files.length || Object.keys(body).some((key) => UPLOAD_FIELDS.includes(key));
+  if (hasDocs) {
+    await saveDocuments(driver, files, body); // re-reads and saves the rider
+  } else if (vehicleState(driver).missing.length) {
+    throw new KycError(`Upload your vehicle documents: ${kycConfig().vehicleDocs.join(", ")}`, 400, "NO_DOCUMENTS");
+  }
+
+  const fresh = await Driver.findById(driver._id);
+  if (Object.keys(set).length) fresh.set(set);
+  log(fresh, "vehicle_submitted", user._id);
+  recomputeStatus(fresh);
+  await fresh.save();
+  return getStatus(user._id);
+};
+
+/** After documents change through /api/driver/documents, move the application along. */
+export const refreshAfterDocuments = async (driverId) => {
+  const driver = await Driver.findById(driverId);
+  if (!driver || driver.onboardingType !== "individual" || ["approved", "rejected"].includes(driver.kyc?.status)) return;
+  recomputeStatus(driver);
+  await driver.save();
+};
+
+// ---------------------------------------------------------------------------
+// rider: guarantors (only when KYC_REQUIRED_GUARANTORS > 0)
 // ---------------------------------------------------------------------------
 
 export const addGuarantors = async (user, list) => {
@@ -381,6 +493,9 @@ export const addGuarantors = async (user, list) => {
   if (!Array.isArray(list) || list.length === 0) throw new KycError("Add at least one guarantor", 400);
 
   const { requiredGuarantors, guarantorLinkTtlHours } = kycConfig();
+  if (requiredGuarantors === 0) {
+    throw new KycError("Guarantors aren't needed. Continue with your vehicle details.", 400, "GUARANTORS_NOT_REQUIRED");
+  }
   const existing = await Guarantor.find({ driverId: driver._id, status: { $in: ACTIVE_GUARANTOR_STATUSES } });
   if (existing.length + list.length > requiredGuarantors) {
     throw new KycError(`You can only have ${requiredGuarantors} guarantors. Remove one first.`, 400, "TOO_MANY_GUARANTORS");
@@ -696,6 +811,7 @@ export const getReviewDetail = async (driverId) => {
     },
     kyc: driver.kyc,
     selfieUrl: `/api/admin/kyc/${driver._id}/selfie`,
+    vehicle: vehicleState(driver), // document urls open with GET /api/documents/:id
     guarantors: guarantors.map((g) => ({
       id: g._id,
       name: g.name,
@@ -736,12 +852,32 @@ export const getSelfieFile = async (driverId) => {
 
 /** Admin settles a check that went to manual_review (or overrides one). */
 export const resolveCheck = async (driverId, check, status, note, admin) => {
-  if (!["nin", "face"].includes(check)) throw new KycError("check must be nin or face");
+  if (!["nin", "face", "vehicle"].includes(check)) throw new KycError("check must be nin, face or vehicle");
   if (!["passed", "failed"].includes(status)) throw new KycError("status must be passed or failed");
   if (!note || String(note).trim().length < 3) throw new KycError("A note explaining the decision is required");
 
   const driver = await loadForAdmin(driverId);
   if (["approved", "rejected"].includes(driver.kyc.status)) throw new KycError(`Already ${driver.kyc.status}`);
+  if (check === "vehicle") {
+    // Passed: the vehicle documents are verified. Failed: the rider must upload them again.
+    const required = kycConfig().vehicleDocs;
+    if (status === "passed" && vehicleState(driver).missing.length) {
+      throw new KycError(`The rider hasn't uploaded: ${vehicleState(driver).missing.join(", ")}`, 400, "CHECKS_INCOMPLETE");
+    }
+    for (const d of driver.documents.filter((x) => required.includes(x.type))) {
+      d.verified = status === "passed";
+      d.verifiedBy = admin._id;
+      d.verifiedAt = status === "passed" ? new Date() : undefined;
+      d.rejectionReason = status === "failed" ? note : undefined;
+    }
+    log(driver, `admin_vehicle_${status}`, admin._id, note);
+    recomputeStatus(driver);
+    await driver.save();
+    if (status === "failed") {
+      await notify(driver.userId._id, "Vehicle documents need attention", `Please upload your vehicle documents again: ${note}`, { type: "vehicle_rejected" });
+    }
+    return getReviewDetail(driverId);
+  }
   driver.kyc[check].status = status;
   driver.kyc[check].failureReason = status === "failed" ? note : undefined;
   if (status === "passed") driver.kyc[check].verifiedAt = new Date();
@@ -759,12 +895,27 @@ export const approve = async (driverId, admin, note) => {
   const problems = [];
   if (k.nin.status !== "passed") problems.push(`NIN is ${k.nin.status}`);
   if (k.face.status !== "passed") problems.push(`face check is ${k.face.status}`);
-  await refreshGuarantorSummary(driver);
-  if (k.guarantors.status !== "passed") problems.push(`${k.guarantors.confirmedCount}/${k.guarantors.required} guarantors confirmed`);
+  const vehicle = vehicleState(driver);
+  if (vehicle.missing.length) problems.push(`vehicle documents missing: ${vehicle.missing.join(", ")}`);
+  else if (vehicle.status === "failed") problems.push("vehicle documents were rejected and need uploading again");
+  if (kycConfig().requiredGuarantors > 0) {
+    await refreshGuarantorSummary(driver);
+    if (k.guarantors.status !== "passed") problems.push(`${k.guarantors.confirmedCount}/${k.guarantors.required} guarantors confirmed`);
+  }
   if (problems.length) {
     throw new KycError(`Can't approve yet: ${problems.join("; ")}. Resolve manual-review checks first.`, 400, "CHECKS_INCOMPLETE");
   }
 
+  // Approving the application approves the vehicle documents the admin reviewed.
+  for (const d of driver.documents.filter((x) => kycConfig().vehicleDocs.includes(x.type))) {
+    if (!d.verified) {
+      d.verified = true;
+      d.verifiedBy = admin._id;
+      d.verifiedAt = new Date();
+      d.rejectionReason = undefined;
+    }
+  }
+  syncVehicle(driver);
   k.status = "approved";
   k.reviewedBy = admin._id;
   k.reviewedAt = new Date();

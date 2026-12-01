@@ -1,6 +1,8 @@
 import Driver from "../models/riders.models.js";
 import { recordCashDelivery } from "../services/payments/commission.service.js";
 import { getFileUrl, deleteFile } from "../middlewares/upload.middleware.js";
+import { saveDocuments, listDocuments, verifyDocument, DOC_TYPES } from "../services/rider/documents.service.js";
+import { refreshAfterDocuments } from "../services/kyc/kyc.service.js";
 import { periodRange, getRiderEarnings, getRiderEarningsHistory } from "../services/payments/earnings.service.js";
 import { workBlock } from "../services/payments/commission.service.js";
 import User from "../models/user.models.js";
@@ -275,105 +277,32 @@ export const updateDriverProfile = async (req, res) => {
  */
 export const uploadDriverDocuments = async (req, res) => {
   try {
-    const driverUser = req.user;
-
-    const driver = await Driver.findOne({ userId: driverUser._id });
-    if (!driver) {
-      // Delete uploaded files if driver not found
-      if (req.files) {
-        await Promise.all(req.files.map((file) => deleteFile(file.path)));
-      }
-      return res.status(404).json({
-        success: false,
-        message: "Driver profile not found",
-      });
-    }
-
-    // Get document types from request body
-    const {
-      licensePhoto,
-      vehiclePhoto,
-      insurancePhoto,
-      idCardPhoto,
-      vehicleRegistrationPhoto,
-    } = req.body;
-
-    // Update document URLs based on file field names
-    const updates = {};
-    const uploadedFiles = req.files || [];
-
-    // Map uploaded files to document types
-    uploadedFiles.forEach((file) => {
-      const fieldName = file.fieldname;
-
-      switch (fieldName) {
-        case "licensePhoto":
-          updates.licensePhoto = file.path;
-          break;
-        case "vehiclePhoto":
-          updates.vehiclePhoto = file.path;
-          break;
-        case "insurancePhoto":
-          updates.insurancePhoto = file.path;
-          break;
-        case "idCardPhoto":
-          updates.idCardPhoto = file.path;
-          break;
-        case "vehicleRegistrationPhoto":
-          updates.vehicleRegistrationPhoto = file.path;
-          break;
-      }
-    });
-
-    // Also update from request body (for URLs from external storage)
-    if (licensePhoto && !updates.licensePhoto)
-      updates.licensePhoto = licensePhoto;
-    if (vehiclePhoto && !updates.vehiclePhoto)
-      updates.vehiclePhoto = vehiclePhoto;
-    if (insurancePhoto && !updates.insurancePhoto)
-      updates.insurancePhoto = insurancePhoto;
-    if (idCardPhoto && !updates.idCardPhoto) updates.idCardPhoto = idCardPhoto;
-    if (vehicleRegistrationPhoto && !updates.vehicleRegistrationPhoto)
-      updates.vehicleRegistrationPhoto = vehicleRegistrationPhoto;
-
-    // Mark as unverified if documents are changed
-    if (Object.keys(updates).length > 0) {
-      updates.isVerified = false;
-      updates.approvalStatus = "pending";
-    }
-
-    const updatedDriver = await Driver.findByIdAndUpdate(
-      driver._id,
-      { $set: updates },
-      { new: true }
-    );
-
-    res.status(200).json({
-      success: true,
-      message: "Documents uploaded successfully",
-      data: {
-        licensePhoto: getFileUrl(req, updatedDriver.licensePhoto),
-        vehiclePhoto: getFileUrl(req, updatedDriver.vehiclePhoto),
-        insurancePhoto: getFileUrl(req, updatedDriver.insurancePhoto),
-        idCardPhoto: getFileUrl(req, updatedDriver.idCardPhoto),
-        vehicleRegistrationPhoto: getFileUrl(
-          req,
-          updatedDriver.vehicleRegistrationPhoto
-        ),
-        isVerified: updatedDriver.isVerified,
-        approvalStatus: updatedDriver.approvalStatus,
-      },
-    });
+    const driver = await Driver.findOne({ userId: req.user._id });
+    if (!driver) return res.status(404).json({ success: false, message: "Driver profile not found" });
+    const data = await saveDocuments(driver, req.files || [], req.body);
+    // Vehicle documents are step 3 of an individual rider's verification.
+    await refreshAfterDocuments(driver._id);
+    res.status(200).json({ success: true, message: "Documents uploaded", data });
   } catch (error) {
-    // Delete uploaded files if error occurs
-    if (req.files) {
-      await Promise.all(req.files.map((file) => deleteFile(file.path)));
-    }
+    if (error.statusCode) return res.status(error.statusCode).json({ success: false, message: error.message, code: error.code });
     console.error(" Upload driver documents error:", error);
-    res.status(500).json({
-      success: false,
-      message: "Failed to upload documents",
-    });
+    res.status(500).json({ success: false, message: "Failed to upload documents" });
+  }
+};
+
+/**
+ * @desc    The rider's documents and which required ones are missing
+ * @route   GET /api/driver/documents
+ * @access  Private (Driver)
+ */
+export const getMyDocuments = async (req, res) => {
+  try {
+    const driver = await Driver.findOne({ userId: req.user._id });
+    if (!driver) return res.status(404).json({ success: false, message: "Driver profile not found" });
+    res.status(200).json({ success: true, data: listDocuments(driver) });
+  } catch (error) {
+    console.error(" Get driver documents error:", error);
+    res.status(500).json({ success: false, message: "Failed to get documents" });
   }
 };
 
@@ -2530,71 +2459,35 @@ export const getCompanyDriverRequests = async (req, res) => {
 export const approveDriverDocument = async (req, res) => {
   try {
     const { driverId } = req.params;
-    const { documentType } = req.body;
-
+    const { documentType, approve = true, reason } = req.body;
+    if (!documentType) {
+      return res.status(400).json({ success: false, code: "DOCUMENT_TYPE_REQUIRED", message: `documentType is required (${DOC_TYPES.join(", ")})` });
+    }
     const company = await Company.findById(req.user.companyId);
+    if (!company) return res.status(404).json({ success: false, message: "Company not found" });
+    const driver = await Driver.findOne({ _id: driverId, companyId: company._id });
+    if (!driver) return res.status(404).json({ success: false, message: "Driver not found" });
 
-    if (!company) {
-      return res.status(404).json({
-        success: false,
-        message: "Company not found",
-      });
-    }
+    const data = await verifyDocument(driver, { documentType, approve: approve !== false, reason }, req.user);
 
-    const driver = await Driver.findOne({
-      _id: driverId,
-      companyId: company._id,
-    });
-
-    if (!driver) {
-      return res.status(404).json({
-        success: false,
-        message: "Driver not found",
-      });
-    }
-
-    // Mark driver as verified if all required documents are verified
-    const requiredDocs = ["licensePhoto", "vehiclePhoto", "insurancePhoto"];
-    const hasAllDocs = requiredDocs.every((doc) => driver[doc]);
-
-    if (hasAllDocs) {
-      driver.isVerified = true;
-      driver.approvalStatus = "approved";
-      driver.approvedBy = req.user._id;
-      driver.approvedAt = new Date();
-    }
-
-    await driver.save();
-
-    // Notify driver
-    const driverUser = await User.findById(driver.userId);
-    if (driverUser) {
-      await sendNotification({
-        userId: driverUser._id,
-        title: " Account Verified",
-        message: "Your driver account has been verified and approved",
-        data: {
-          type: "driver_approved",
-          driverId: driver._id,
-        },
-      });
+    const note = data.riderApproved
+      ? { title: "Account approved", message: "Your documents are verified and your account is approved. You can start working." }
+      : approve === false
+        ? { title: "Document rejected", message: `Your ${String(documentType).replace(/_/g, " ")} was rejected: ${reason}. Please upload it again.` }
+        : null;
+    if (note) {
+      await sendNotification({ userId: driver.userId, ...note, data: { type: data.riderApproved ? "driver_approved" : "document_rejected", driverId: driver._id, documentType } });
     }
 
     res.status(200).json({
       success: true,
-      message: "Driver approved successfully",
-      data: {
-        isVerified: driver.isVerified,
-        approvalStatus: driver.approvalStatus,
-        approvedAt: driver.approvedAt,
-      },
+      message: data.riderApproved ? "Document verified. Rider approved." : approve === false ? "Document rejected" : "Document verified",
+      data,
     });
   } catch (error) {
+    if (error.statusCode) return res.status(error.statusCode).json({ success: false, message: error.message, code: error.code });
     console.error(" Approve driver document error:", error);
-    res.status(500).json({
-      success: false,
-      message: "Failed to approve driver document",
-    });
+    res.status(500).json({ success: false, message: "Failed to approve driver document" });
   }
 };
 

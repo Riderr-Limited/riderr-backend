@@ -44,9 +44,20 @@ const KycSchema = new mongoose.Schema(
       verifiedAt: Date
     },
 
+    // Step 3: vehicle. The rider uploads the vehicle documents
+    // (KYC_VEHICLE_DOCS); an admin checks them with the rest of the
+    // application. pending = uploaded, waiting for review.
+    vehicle: {
+      status: { type: String, enum: CHECK_STATUSES, default: "not_started" },
+      submittedAt: Date,
+      failureReason: String,
+      verifiedAt: Date
+    },
+
+    // Off by default (KYC_REQUIRED_GUARANTORS=0); set it to 2 to require them again.
     guarantors: {
       status: { type: String, enum: CHECK_STATUSES, default: "not_started" },
-      required: { type: Number, default: 2 },
+      required: { type: Number, default: 0 },
       confirmedCount: { type: Number, default: 0 }
     },
 
@@ -270,7 +281,8 @@ const DriverSchema = new mongoose.Schema(
             "road_worthiness",
             "profile_photo",
             "vehicle_photo",
-            "background_check"
+            "background_check",
+            "id_card"
           ],
           required: true
         },
@@ -372,6 +384,10 @@ const DriverSchema = new mongoose.Schema(
     // Rider referral programme (services/rider/incentives.service.js).
     referralCode: { type: String, unique: true, sparse: true, uppercase: true, trim: true },
     referredBy: { type: mongoose.Schema.Types.ObjectId, ref: "Driver", default: null },
+
+    // Signed themselves up under a company via public signup: can't work
+    // until the company (or an admin) approves them (approvalStatus "approved").
+    selfRegistered: { type: Boolean, default: false },
 
     languages: [{
       type: String,
@@ -576,7 +592,10 @@ DriverSchema.methods.updateLocation = async function(latitude, longitude, addres
 
 // Toggle online status
 DriverSchema.methods.goOnline = async function() {
-  if (!this.canAcceptRides) {
+  // canAcceptRides also requires being online already, so it can't be the
+  // check for going online: use the conditions that actually matter here.
+  const mayGoOnline = this.isKycCleared() && this.isActive && this.approvalStatus !== 'rejected' && !this.isSuspended;
+  if (!mayGoOnline) {
     throw new Error('Driver cannot go online. Check verification and approval status.');
   }
   

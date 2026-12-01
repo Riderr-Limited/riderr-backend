@@ -27,7 +27,10 @@ export const getKycProvider = () => {
 };
 
 export const kycConfig = () => ({
-  requiredGuarantors: Number(process.env.KYC_REQUIRED_GUARANTORS || 2),
+  // Guarantors are off by default; set KYC_REQUIRED_GUARANTORS=2 to require them again.
+  requiredGuarantors: Number(process.env.KYC_REQUIRED_GUARANTORS || 0),
+  // Documents the vehicle step needs (types from services/rider/documents.service.js).
+  vehicleDocs: (process.env.KYC_VEHICLE_DOCS || "vehicle_photo,vehicle_registration").split(",").map((s) => s.trim()).filter(Boolean),
   maxNinAttempts: Number(process.env.KYC_MAX_NIN_ATTEMPTS || 3),
   maxFaceAttempts: Number(process.env.KYC_MAX_FACE_ATTEMPTS || 3),
   faceMatchThreshold: Number(process.env.KYC_FACE_MATCH_THRESHOLD || 0.8),

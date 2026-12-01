@@ -61,10 +61,12 @@ export const validateSignup = [
     .isLength({ min: 6 })
     .withMessage("Password must be at least 6 characters"),
   
+  // Public signup can never create an admin (admins are created on the server
+  // with scripts/createAdmin.js).
   body("role")
     .optional()
-    .isIn(["customer", "company_admin", "driver", "admin"])
-    .withMessage("Role must be customer, company_admin, driver, or admin"),
+    .isIn(["customer", "company_admin", "driver"])
+    .withMessage("Role must be customer, company_admin or driver"),
   
   // Company admin specific validation
   body("companyName")

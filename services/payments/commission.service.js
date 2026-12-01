@@ -59,8 +59,27 @@ export const payableRiderFilter = () => ({
   $or: [{ onboardingType: { $ne: "individual" } }, { "bankDetails.verified": true }]
 });
 
+/**
+ * Riders who signed themselves up under a company (public signup with a
+ * companyId) can't work until that company or an admin approves them.
+ * Riders a company added itself are unaffected.
+ */
+export const companyApprovalBlock = (driver) => {
+  if (!driver?.selfRegistered || driver.approvalStatus === "approved") return null;
+  return {
+    success: false,
+    code: "COMPANY_APPROVAL_REQUIRED",
+    message: "Your company needs to approve you before you can start working."
+  };
+};
+
+/** Mongo filter: self-registered company riders only once approved (dispatch). */
+export const companyApprovedFilter = () => ({
+  $or: [{ selfRegistered: { $ne: true } }, { approvalStatus: "approved" }]
+});
+
 /** Single check used by go-online and accept endpoints. */
-export const workBlock = (driver) => bankAccountBlock(driver) || commissionBlock(driver);
+export const workBlock = (driver) => companyApprovalBlock(driver) || bankAccountBlock(driver) || commissionBlock(driver);
 
 /** Mongo filter for riders still under the limit (used by dispatch). */
 export const underCommissionLimitFilter = () => {

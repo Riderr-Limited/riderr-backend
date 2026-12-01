@@ -5,6 +5,8 @@ import User from "../models/user.models.js";
 import Payment from "../models/payments.models.js";
 import mongoose from "mongoose";
 import { sendNotification } from "../utils/notification.js";
+import { markRefundPending, pendingRefundMessage } from "../services/payments/refund.service.js";
+import { recordCashDelivery } from "../services/payments/commission.service.js";
 
 /**
  * @desc  Get all open delivery requests (no location filter — company sees everything)
@@ -375,7 +377,39 @@ export const companyUpdateDeliveryStatus = async (req, res) => {
       }
     }
 
+    // Cancelled by the company: the customer gets a full refund (no fee),
+    // queued for the Riderr team like every other refund.
+    let refundNote = "";
+    if (status === "cancelled" && delivery.payment?.method !== "cash") {
+      const payment = await Payment.findOne({ deliveryId: delivery._id, status: "successful" });
+      if (payment) {
+        const pending = markRefundPending(payment, {
+          amount: payment.amount,
+          cancellationFee: 0,
+          reason: `Delivery ${delivery.referenceId} cancelled by the company: ${req.body.reason || "no reason given"}`,
+          requestedBy: companyUser._id,
+        });
+        if (pending.pending) {
+          await payment.save();
+          delivery.payment.status = "refund_pending";
+          refundNote = ` ${pendingRefundMessage(pending.amount)}`;
+        }
+      }
+    }
+    if (status === "delivered" && delivery.driverId) {
+      await Driver.updateOne({ _id: delivery.driverId, currentDeliveryId: delivery._id }, { $set: { currentDeliveryId: null, isAvailable: true } });
+    }
+
     await delivery.save();
+
+    // Cash delivery delivered: record Riderr's commission, as when the rider completes it.
+    if (status === "delivered" && delivery.payment?.method === "cash" && delivery.driverId) {
+      try {
+        await recordCashDelivery(delivery, delivery.driverId);
+      } catch (e) {
+        console.error("Company status: cash commission not recorded:", e.message);
+      }
+    }
 
     // Notify customer
     const customer = await User.findById(delivery.customerId);
@@ -383,7 +417,7 @@ export const companyUpdateDeliveryStatus = async (req, res) => {
       const messages = {
         picked_up: "Your package has been picked up and is on the way.",
         delivered: "Your package has been delivered!",
-        cancelled: "Your delivery has been cancelled by the company.",
+        cancelled: `Your delivery has been cancelled by the company.${refundNote}`,
       };
       await sendNotification({
         userId: customer._id,
