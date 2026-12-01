@@ -15,7 +15,8 @@ import {
   getDriverDeliveryStats,
   getDeliveryDetails,
   trackDelivery,
-  cancelDeliveryWithRefund,  
+  cancelDeliveryWithRefund,
+  retryDeliverySearch,
   rateDelivery,
   getDeliveryUpdates,
   getCompanyDeliveries,
@@ -234,6 +235,7 @@ router.post('/:deliveryId/complete', protect, authorize('driver'), completeDeliv
 router.get('/:deliveryId', protect, getDeliveryDetails);
 router.get('/:deliveryId/track', protect, trackDelivery);
 router.get('/:deliveryId/updates', protect, getDeliveryUpdates);
+router.post('/:deliveryId/retry-search', protect, authorize('customer'), retryDeliverySearch);
 router.post('/:deliveryId/cancel', protect, cancelDeliveryWithRefund); //  Single route
 router.post('/:deliveryId/rate', protect, authorize('customer'), rateDelivery);
 router.delete('/:deliveryId', protect, authorize('customer'), deleteDelivery);

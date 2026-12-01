@@ -98,6 +98,12 @@ export const checkVerificationStatus = async (req, res) => {
  * @access  Public
  */
 export const signUp = async (req, res) => {
+  // Only customers, companies and company riders sign up here. Admin accounts
+  // are never created through the public API.
+  const requestedRole = req.body?.role;
+  if (requestedRole && !["customer", "company_admin", "driver"].includes(requestedRole)) {
+    return res.status(403).json({ success: false, code: "ROLE_NOT_ALLOWED", message: "That account type can't be created here" });
+  }
   const session = await mongoose.startSession();
 
   let newUser;
@@ -239,6 +245,7 @@ export const signUp = async (req, res) => {
               plateNumber,
               vehicleColor,
               approvalStatus: "pending",
+              selfRegistered: true,
             },
           ],
           { session },
@@ -267,7 +274,7 @@ export const signUp = async (req, res) => {
       newUser.refreshToken = refreshToken;
       await newUser.save({ session });
 
-      requiresVerification = role !== "admin";
+      requiresVerification = true;
     });
 
     session.endSession();

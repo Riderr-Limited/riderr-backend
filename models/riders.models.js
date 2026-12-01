@@ -373,6 +373,10 @@ const DriverSchema = new mongoose.Schema(
     referralCode: { type: String, unique: true, sparse: true, uppercase: true, trim: true },
     referredBy: { type: mongoose.Schema.Types.ObjectId, ref: "Driver", default: null },
 
+    // Signed themselves up under a company via public signup: can't work
+    // until the company (or an admin) approves them (approvalStatus "approved").
+    selfRegistered: { type: Boolean, default: false },
+
     languages: [{
       type: String,
       enum: ['english', 'yoruba', 'igbo', 'hausa', 'pidgin']

@@ -20,7 +20,7 @@ import Driver from "../../models/riders.models.js";
 import { sendNotification, NotificationTemplates } from "../../utils/notification.js";
 import { refundRide } from "../payments/ridePayment.service.js";
 import { pendingRefundMessage } from "../payments/refund.service.js";
-import { underCommissionLimitFilter, payableRiderFilter } from "../payments/commission.service.js";
+import { underCommissionLimitFilter, payableRiderFilter, companyApprovedFilter } from "../payments/commission.service.js";
 import { notPausedFilter, acceptsPickup } from "../rider/schedule.service.js";
 
 const num = (v, d) => (Number.isFinite(Number(v)) && v !== "" && v != null ? Number(v) : d);
@@ -97,6 +97,7 @@ const eligibleDriverQuery = (vehicleType) => ({
     { $or: [{ currentTripId: { $exists: false } }, { currentTripId: null }] },
     { $or: [{ onboardingType: { $ne: "individual" } }, { "kyc.status": "approved" }] },
     payableRiderFilter(),
+    companyApprovedFilter(),
     // Paused riders stay online but get no new offers.
     notPausedFilter(),
     {
