@@ -1,5 +1,7 @@
 # Priority Dispatch: who gets a delivery or ride request first
 
+> **Building the apps?** Start with [RIDERR_APP_API.md](RIDERR_APP_API.md): every rider, customer and admin endpoint in one guide. This file has the backend detail.
+
 When a customer creates a delivery or a ride, Riderr no longer pings every nearby rider at once, where the first tap wins. Riders are **ranked**, and the best ones get the request first, in **waves**.
 
 ## Who can receive requests

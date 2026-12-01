@@ -1,7 +1,7 @@
 // models/riderPrograms.model.js
 // Rider incentives (challenges, peak pay, referrals), the rewards riders earn
 // from them, reward withdrawals, and online sessions (for earnings per hour).
-// See services/rider/*.js and RIDER_FEATURES_API.md.
+// See services/rider/*.js and RIDERR_APP_API.md.
 import mongoose from "mongoose";
 
 const { ObjectId } = mongoose.Schema.Types;

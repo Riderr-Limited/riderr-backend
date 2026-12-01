@@ -278,7 +278,7 @@ router.post("/notifications/bulk", sendBulkNotification);
  */
 router.get("/export/:dataType", exportData);
 
-// Rider incentives: challenges, peak pay, referrals (RIDER_FEATURES_API.md)
+// Rider incentives: challenges, peak pay, referrals (RIDERR_APP_API.md)
 router.post("/incentives", adminCreateIncentive);
 router.get("/incentives", adminListIncentives);
 router.post("/incentives/evaluate", adminEvaluateIncentives);

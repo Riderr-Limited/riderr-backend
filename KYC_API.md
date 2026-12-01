@@ -1,5 +1,7 @@
 # Individual Rider Verification (KYC) API
 
+> **Building the apps?** Start with [RIDERR_APP_API.md](RIDERR_APP_API.md): every rider, customer and admin endpoint in one guide. This file has the backend detail.
+
 Riderr lets **individuals** (people without a company) sign up as riders. Before they can go online they must pass:
 
 1. **NIN check:** the NIN must exist on NIMC, and the name on it must match the account name.

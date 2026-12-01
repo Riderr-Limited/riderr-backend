@@ -1,6 +1,6 @@
 // controllers/riderPrograms.controller.js
 // Rider dashboard, hotspots, schedule, incentives/rewards, referrals and
-// performance, plus the admin side of incentives. See RIDER_FEATURES_API.md.
+// performance, plus the admin side of incentives. See RIDERR_APP_API.md.
 import Driver from "../models/riders.models.js";
 import { Incentive, RiderReward, RiderWithdrawal } from "../models/riderPrograms.model.js";
 import { getDashboard } from "../services/rider/dashboard.service.js";

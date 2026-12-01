@@ -191,7 +191,7 @@ router.get('/commission', getMyCommission);
 router.post('/commission/pay', payMyCommission);
 
 // ---------------------------------------------------------------------------
-// Rider programmes (RIDER_FEATURES_API.md)
+// Rider programmes (RIDERR_APP_API.md)
 // ---------------------------------------------------------------------------
 /**
  * @swagger
