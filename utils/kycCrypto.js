@@ -9,7 +9,13 @@ import crypto from "crypto";
 const getKey = () => {
   const hex = process.env.KYC_ENCRYPTION_KEY;
   if (!hex || !/^[0-9a-fA-F]{64}$/.test(hex)) {
-    throw new Error("KYC_ENCRYPTION_KEY is missing or invalid (expected 64 hex characters)");
+    // Server misconfiguration, not the rider's fault: log the real reason,
+    // show the rider a clear message instead of a generic 500.
+    console.error(`[KYC] KYC_ENCRYPTION_KEY is ${hex ? "invalid (expected 64 hex characters)" : "missing"}. Set it in the server environment.`);
+    const err = new Error("Identity verification isn't available right now. Please try again later.");
+    err.statusCode = 503;
+    err.code = "KYC_NOT_CONFIGURED";
+    throw err;
   }
   return Buffer.from(hex, "hex");
 };

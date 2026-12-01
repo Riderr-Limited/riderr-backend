@@ -149,6 +149,11 @@ const startServer = async () => {
     app.set("io", io);
 
     // Start the server
+    // Identity checks can't save NINs or selfies without this key.
+    if (!/^[0-9a-fA-F]{64}$/.test(process.env.KYC_ENCRYPTION_KEY || "")) {
+      console.error(" WARNING: KYC_ENCRYPTION_KEY is missing or invalid. Rider identity verification will fail until it is set (64 hex characters, same value on every server).");
+    }
+
     httpServer.listen(PORT, "0.0.0.0", () => {
       console.log("\n" + "=".repeat(60));
       console.log(` Server running on port ${PORT}`);
