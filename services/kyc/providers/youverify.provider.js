@@ -24,6 +24,7 @@
 // Sandbox test NINs: 11111111111 -> found ("Sarah Jane Doe"),
 // 00000000000 -> not found. Any other number is refused in sandbox.
 import sharp from "sharp";
+import { alertAdmins } from "../alerts.js";
 
 const BASE_URL = () => (process.env.YOUVERIFY_BASE_URL || "https://api.sandbox.youverify.co").replace(/\/$/, "");
 const NIN_PATH = "/v2/api/identity/ng/nin";
@@ -78,8 +79,14 @@ const failure = (what, r) => {
     err.isProviderError = true;
     return err;
   }
-  if (r.status === 402) return unavailable(`${what}: YouVerify wallet needs funding: ${msg}`, r.status);
-  if (r.status === 401 || r.status === 403) return unavailable(`${what}: key rejected (HTTP ${r.status}): ${msg}`, r.status);
+  if (r.status === 402) {
+    alertAdmins("YouVerify", "wallet");
+    return unavailable(`${what}: YouVerify wallet needs funding: ${msg}`, r.status);
+  }
+  if (r.status === 401 || r.status === 403) {
+    alertAdmins("YouVerify", "key");
+    return unavailable(`${what}: key rejected (HTTP ${r.status}): ${msg}`, r.status);
+  }
   return unavailable(`${what} failed (HTTP ${r.status}, ${r.json?.name || "?"}): ${msg}`, r.status);
 };
 
