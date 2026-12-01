@@ -1,5 +1,7 @@
 # Riderr API guide: rider app, customer app and admin
 
+> **Building the riderr.ng website?** See [WEB_APP_API.md](WEB_APP_API.md): the same endpoints, plus the company portal and what's different in a browser.
+
 Everything the apps need, in the order a rider uses it: sign up, verify identity, add a bank account, go online, take jobs, get paid, and the earnings, bonus and performance screens. After that come the customer-app changes and the admin endpoints.
 
 **Conventions**

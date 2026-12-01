@@ -2,7 +2,7 @@
 
 **Written for:** engineers building the Riderr admin dashboard.
 
-Every admin endpoint, grouped by dashboard screen: what it takes, what it returns and what it changes. The rider and customer apps are documented in [RIDERR_APP_API.md](RIDERR_APP_API.md).
+Every admin endpoint, grouped by dashboard screen: what it takes, what it returns and what it changes. The rider and customer apps are documented in [RIDERR_APP_API.md](RIDERR_APP_API.md), and the riderr.ng website (customers, riders, companies) in [WEB_APP_API.md](WEB_APP_API.md).
 
 Related docs:
 - **[PARTNER_ADMIN_API.md](PARTNER_ADMIN_API.md):** partner account management (`/api/admin/partners/...`).
