@@ -196,6 +196,8 @@ These are existing features, still served by the same endpoints:
 
 ## 5. Rider area (/app/rider)
 
+> Every rider endpoint, in order, is in **[DRIVER_API.md](DRIVER_API.md)**. Below is only what's different in a browser.
+
 Riders use exactly the endpoints in [RIDERR_APP_API.md Part 1](RIDERR_APP_API.md#part-1-rider-app). Below is what's different in a browser.
 
 ### 5.1 Onboarding: identity and bank

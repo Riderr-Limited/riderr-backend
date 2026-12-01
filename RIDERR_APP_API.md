@@ -44,6 +44,8 @@ Part 4: [Server settings](#part-4-server-settings)
 
 # Part 1: Rider app
 
+> **The complete rider reference is [DRIVER_API.md](DRIVER_API.md):** sign-up to payout, including documents, profile, errands, chat and calls. This part is kept for the full example responses it links to.
+
 ## 1. Sign up and log in
 
 ### `POST /auth/signup-individual-driver` (no login)
