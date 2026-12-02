@@ -15,6 +15,7 @@ import { recordCashCommission, recordCashDelivery } from "../services/payments/c
 import { workBlock } from "../services/payments/commission.service.js";
 import { findCompanyAdminUser } from "../utils/companyUser.js";
 import { markRefundPending, pendingRefundMessage } from "../services/payments/refund.service.js";
+import { getActiveJob, activeJobBlock } from "../services/rider/activeJob.service.js";
 
 // Notify all admin users
 const notifyAdmins = async (title, message, data = {}) => {
@@ -341,6 +342,10 @@ export const getNearbyDeliveryRequests = async (req, res) => {
     const block = workBlock(driver);
     if (block) return res.status(403).json(block);
 
+    // One job at a time: a rider on a job can't see new ones.
+    const activeJob = await getActiveJob(driver);
+    if (activeJob) return res.status(409).json(activeJobBlock(activeJob));
+
     // Check if driver is available
     if (!driver.isOnline || !driver.isAvailable || driver.currentDeliveryId) {
       return res.status(400).json({
@@ -596,6 +601,14 @@ export const acceptDelivery = async (req, res) => {
       await session.abortTransaction();
       await session.endSession();
       return res.status(403).json(commissionStop);
+    }
+
+    // One job at a time: finish the current job first.
+    const activeJob = await getActiveJob(driver);
+    if (activeJob) {
+      await session.abortTransaction();
+      await session.endSession();
+      return res.status(409).json(activeJobBlock(activeJob));
     }
 
     if (!driver.isOnline || !driver.isAvailable || driver.currentDeliveryId) {

@@ -13,6 +13,7 @@ import mongoose from "mongoose";
 import { validationResult } from "express-validator";
 import { sendNotification } from "../utils/notification.js";
 import { visibleToDriverFilter, isOfferedTo, onDriverRejected } from "../services/dispatch/dispatch.service.js";
+import { getActiveJob, activeJobBlock } from "../services/rider/activeJob.service.js";
 
 /**
  * UTILITY FUNCTIONS
@@ -332,8 +333,9 @@ export const updateDriverLocation = async (req, res) => {
       });
     }
 
-    // Check if driver is online
-    if (!driver.isOnline) {
+    // Online riders send location; so does a rider in the middle of a job
+    // even if they went offline, so the customer can keep tracking them.
+    if (!driver.isOnline && !(await getActiveJob(driver))) {
       return res.status(400).json({
         success: false,
         message: "Driver must be online to update location",
@@ -476,6 +478,7 @@ export const toggleDriverOnlineStatus = async (req, res) => {
     //   }
     // }
 
+    let activeJob = null;
     // Update status
     driver.isOnline = isOnline;
 
@@ -491,30 +494,26 @@ export const toggleDriverOnlineStatus = async (req, res) => {
         driver.lastOnlineStart = null;
       }
     } else {
-      driver.isAvailable = true;
-      driver.canAcceptDeliveries = true;
+      // Online with a job in progress: tracked, but not free for new jobs.
+      // (getActiveJob also clears links to jobs that already ended.)
+      activeJob = await getActiveJob(driver);
+      driver.isAvailable = !activeJob;
+      driver.canAcceptDeliveries = !activeJob;
       driver.lastOnlineStart = new Date();
-      // Clear stale delivery reference so driver shows as available
-      if (driver.currentDeliveryId) {
-        const activeDelivery = await Delivery.findOne({
-          _id: driver.currentDeliveryId,
-          status: { $in: ['assigned', 'picked_up'] }
-        });
-        if (!activeDelivery) {
-          driver.currentDeliveryId = null;
-        }
-      }
     }
 
     await driver.save();
 
     res.status(200).json({
       success: true,
-      message: `Driver is now ${isOnline ? "online" : "offline"}`,
+      message: activeJob
+        ? "You're online. Finish your current job before taking another one."
+        : `Driver is now ${isOnline ? "online" : "offline"}`,
       data: {
         isOnline: driver.isOnline,
         isAvailable: driver.isAvailable,
         canAcceptDeliveries: driver.canAcceptDeliveries,
+        activeJob,
       },
     });
   } catch (error) {
@@ -560,6 +559,9 @@ export const updateDriverAvailability = async (req, res) => {
           message: "Must be online to become available",
         });
       }
+
+      const activeJob = await getActiveJob(driver);
+      if (activeJob) return res.status(409).json(activeJobBlock(activeJob));
 
       if (driver.currentDeliveryId) {
         const delivery = await Delivery.findById(driver.currentDeliveryId);
@@ -854,6 +856,10 @@ export const getDeliveryRequests = async (req, res) => {
       });
     }
 
+    // One job at a time: a rider on a job can't see new ones.
+    const activeJob = await getActiveJob(driver);
+    if (activeJob) return res.status(409).json(activeJobBlock(activeJob));
+
     // Check if driver is available
     if (!driver.isOnline || !driver.isAvailable || driver.currentDeliveryId) {
       return res.status(400).json({
@@ -1018,6 +1024,14 @@ export const acceptDelivery = async (req, res) => {
       await session.abortTransaction();
       session.endSession();
       return res.status(403).json(commissionStop);
+    }
+
+    // One job at a time: finish the current job first.
+    const activeJob = await getActiveJob(driver);
+    if (activeJob) {
+      await session.abortTransaction();
+      session.endSession();
+      return res.status(409).json(activeJobBlock(activeJob));
     }
 
     // Check if driver is available
@@ -2781,6 +2795,10 @@ export const getNearbyDeliveryRequests = async (req, res) => {
         message: "Driver profile not found",
       });
     }
+
+    // One job at a time: a rider on a job can't see new ones.
+    const activeJob = await getActiveJob(driver);
+    if (activeJob) return res.status(409).json(activeJobBlock(activeJob));
 
     // Check if driver is available
     if (!driver.isOnline || !driver.isAvailable || driver.currentDeliveryId) {

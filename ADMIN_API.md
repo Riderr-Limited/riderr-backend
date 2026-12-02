@@ -386,6 +386,7 @@ Manual dispatch.
 | Error | When |
 |---|---|
 | `400` | Missing `driverId`, rider not active, or rider already on another delivery |
+| `409 RIDER_BUSY` | The rider is on another job (delivery, ride, errand or pay-on-delivery); `activeJob` says which |
 | `400 KYC_REQUIRED` | Individual rider hasn't passed identity checks |
 | `400 BANK_ACCOUNT_REQUIRED` | Individual rider has no verified bank account, so they couldn't be paid |
 | `400 COMMISSION_LIMIT_REACHED` | Rider owes too much cash commission |
@@ -733,6 +734,7 @@ Partner (business API) accounts: create, list, suspend, activate, and regenerate
 | `INVALID_ID` | 400 | Any URL with an ID |
 | `INVALID_STATUS`, `USE_CANCEL_ENDPOINT`, `REASON_REQUIRED`, `NO_RIDER`, `DELIVERY_CANCELLED` | 400 | Delivery status |
 | `NOT_ASSIGNABLE`, `ALREADY_ASSIGNED`, `KYC_REQUIRED`, `BANK_ACCOUNT_REQUIRED`, `COMMISSION_LIMIT_REACHED` | 400 | Assign rider |
+| `RIDER_BUSY` | 409 | Assigning any job to a rider who's on one |
 | `CANCEL_FIRST` | 400 | Delete delivery |
 | `PAYOUT_IN_PROGRESS` | 409 | Payout retry (needs `confirmedNotSent`) |
 | `INVALID_INCENTIVE` | 400 | Create or edit a bonus programme |

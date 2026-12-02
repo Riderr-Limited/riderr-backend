@@ -239,6 +239,8 @@ Riders use exactly the endpoints in [RIDERR_APP_API.md Part 1](RIDERR_APP_API.md
 
 The website currently uses `/driver/deliveries/start/:id` and `/driver/deliveries/complete/:id`. Those still work, and so do `/deliveries/:id/start` and `/complete`.
 
+**One job at a time:** while a rider has an active job, these lists and accepts return `409 ACTIVE_JOB` with `activeJob`; show that job instead. Keep sending location ([details](DRIVER_API.md#one-job-at-a-time)).
+
 **New jobs arrive live** as `delivery:new_request` and `ride:new_request` ([section 7](#7-live-updates-socketio)). Play a sound and show the job: browsers don't receive the app's push notifications.
 
 ### 5.4 Money, bonuses, performance
@@ -309,7 +311,7 @@ Company riders don't go through identity checks (the company vouches for them) a
 |---|---|---|
 | Open requests | `GET /company/delivery-requests?status=created&page=` | Paid or cash deliveries with no company yet |
 | Take one | `POST /company/delivery-requests/:deliveryId/accept` | The company takes the job; then assign a rider |
-| Assign a rider | `POST /company/delivery-requests/:deliveryId/assign-driver { "driverId" }` | The rider must belong to the company, be online and be free |
+| Assign a rider | `POST /company/delivery-requests/:deliveryId/assign-driver { "driverId" }` | The rider must belong to the company, be online and be free (`409 RIDER_BUSY` if they're on any job) |
 | Company's deliveries | `GET /company/managed-deliveries`, `GET /company/deliveries`, `GET /company-dashboard/deliveries` | |
 | Update status | `PATCH /company/managed-deliveries/:deliveryId/status { "status", "reason"? }` | `assigned` → `picked_up` or `cancelled`; `picked_up` → `delivered` or `cancelled` |
 
@@ -400,5 +402,7 @@ Notifications carry `type` (category) and `data.type` (the specific event, e.g. 
 | `AMOUNT_MISMATCH` | 400 | Payment received doesn't match the amount due |
 | `FARE_CHANGED` | 400 | Quote the ride again |
 | `RETRY_TOO_SOON`, `NOT_SEARCHING`, `PAYMENT_REQUIRED` | 429/400 | "Search again" |
+| `ACTIVE_JOB` | 409 | The rider must finish their current job first |
+| `RIDER_BUSY` | 409 | Company: that rider is on another job; pick someone else |
 | `NOT_OFFERED_YET`, `RIDE_TAKEN`, `NOT_OPEN`, `ITEM_PICKED_UP`, `TRIP_IN_PROGRESS` | 403/409/400 | Rider job actions |
 | `INDIVIDUAL_ONLY`, `BELOW_MINIMUM`, `WITHDRAWAL_*` | various | Bonus withdrawals |

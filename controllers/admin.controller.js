@@ -13,6 +13,7 @@ import { validationResult } from "express-validator";
 import bcrypt from "bcryptjs";
 import { sendNotification } from "../utils/notification.js";
 import { recordCashDelivery, workBlock } from "../services/payments/commission.service.js";
+import { getActiveJob, riderBusyBlock } from "../services/rider/activeJob.service.js";
 
 /**
  * ========================================
@@ -2211,6 +2212,10 @@ export const assignDriver = async (req, res) => {
     // be under the commission limit, as when they accept a job themselves.
     const block = workBlock(driver);
     if (block) return res.status(400).json(block);
+
+    // One job at a time.
+    const busyWith = await getActiveJob(driver, { exceptId: delivery._id });
+    if (busyWith) return res.status(409).json(riderBusyBlock(busyWith));
 
     if (driver.currentDeliveryId) {
       return res.status(400).json({ success: false, message: "Driver already has an active delivery" });
