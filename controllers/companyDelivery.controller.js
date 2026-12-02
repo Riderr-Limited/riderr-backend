@@ -7,6 +7,7 @@ import mongoose from "mongoose";
 import { sendNotification } from "../utils/notification.js";
 import { markRefundPending, pendingRefundMessage } from "../services/payments/refund.service.js";
 import { recordCashDelivery } from "../services/payments/commission.service.js";
+import { getActiveJob, riderBusyBlock } from "../services/rider/activeJob.service.js";
 
 /**
  * @desc  Get all open delivery requests (no location filter — company sees everything)
@@ -199,6 +200,14 @@ export const companyAssignDriver = async (req, res) => {
       await session.abortTransaction();
       session.endSession();
       return res.status(404).json({ success: false, message: "Driver not found in your company" });
+    }
+
+    // One job at a time.
+    const busyWith = await getActiveJob(driver, { exceptId: delivery._id });
+    if (busyWith) {
+      await session.abortTransaction();
+      session.endSession();
+      return res.status(409).json(riderBusyBlock(busyWith));
     }
 
     if (!driver.isOnline || !driver.isAvailable || driver.currentDeliveryId) {

@@ -22,6 +22,7 @@ import { refundRide } from "../payments/ridePayment.service.js";
 import { pendingRefundMessage } from "../payments/refund.service.js";
 import { underCommissionLimitFilter, payableRiderFilter, companyApprovedFilter } from "../payments/commission.service.js";
 import { notPausedFilter, acceptsPickup } from "../rider/schedule.service.js";
+import { busyDriverIds } from "../rider/activeJob.service.js";
 
 const num = (v, d) => (Number.isFinite(Number(v)) && v !== "" && v != null ? Number(v) : d);
 
@@ -205,6 +206,9 @@ export const scoreDriver = (
 export const rankDriversForPickup = async (pickup, { excludeDriverIds = [], vehicleType } = {}) => {
   const cfg = dispatchConfig();
   const exclude = new Set(excludeDriverIds.map(String));
+  // One job at a time: skip riders busy with any job (incl. errands and
+  // pay-on-delivery, which don't set currentDeliveryId/currentTripId).
+  for (const id of await busyDriverIds()) exclude.add(id);
   const drivers = await Driver.find(eligibleDriverQuery(vehicleType))
     .select("userId location currentLocation lat lng onboardingType kyc.status vehicleType work.onlyPreferredZones work.preferredZones")
     .populate("userId", "_id name")

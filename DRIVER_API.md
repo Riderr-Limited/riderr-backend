@@ -420,6 +420,19 @@ Jobs are offered to the best-placed riders first, in **waves**:
 - Unapproved self-registered company riders.
 - For rides, riders whose vehicle type doesn't match.
 
+### One job at a time
+
+A rider with an active job (delivery, ride, errand or pay-on-delivery) **stays online so the customer can track them, but can't see, be offered or accept another job** until it's finished.
+
+- **Job lists and accepts** return `409 ACTIVE_JOB`:
+  ```json
+  { "success": false, "code": "ACTIVE_JOB", "message": "Finish your current delivery before taking another job.", "activeJob": { "type": "delivery", "id": "6b0e...", "referenceId": "RID-123", "status": "picked_up" } }
+  ```
+  Open the current job's screen using `activeJob` (`type` is `delivery`, `ride`, `errand` or `pod`), and stop polling the job lists until it's done.
+- **Going online** still works. The response has `isAvailable: false` and `activeJob`.
+- **`POST /driver/availability { "isAvailable": true }`** is refused with `ACTIVE_JOB`.
+- **Keep sending `POST /driver/location`** during the job. It's accepted even if the rider went offline.
+
 **New offers arrive as:**
 - a push notification (`subType: "delivery_request"`);
 - a socket event: `delivery:new_request` or `ride:new_request` ([section 22](#22-live-events-and-push-notifications)).
@@ -696,7 +709,8 @@ There are also pushes for:
 | `COMPANY_APPROVAL_REQUIRED` | 403 | online, jobs | Wait for the company to approve |
 | `BANK_ACCOUNT_REQUIRED` | 403/400 | online, jobs, withdraw | Add a bank account |
 | `COMMISSION_LIMIT_REACHED` | 403 | online, jobs | Pay the commission owed |
-| `NOT_AVAILABLE` | 400 | delivery list | Go online / finish the current job |
+| `ACTIVE_JOB` | 409 | job lists, accept, availability | Open the current job (`activeJob`) and finish it first |
+| `NOT_AVAILABLE` | 400 | delivery list | Go online |
 | `CONSENT_REQUIRED`, `INVALID_NIN`, `NIN_NOT_FOUND`, `NIN_NAME_MISMATCH` | 400 | NIN | See [5.1](#51-nin) |
 | `NIN_IN_USE` | 409 | NIN | |
 | `NIN_ATTEMPTS_EXCEEDED`, `FACE_ATTEMPTS_EXCEEDED` | 429 | identity | Contact support |

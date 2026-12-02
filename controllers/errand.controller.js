@@ -3,6 +3,7 @@ import Driver from "../models/riders.models.js";
 import User from "../models/user.models.js";
 import { sendNotification } from "../utils/notification.js";
 import { notifyCompany } from "../utils/companyNotify.js";
+import { getActiveJob, activeJobBlock, riderBusyBlock } from "../services/rider/activeJob.service.js";
 
 //  helpers 
 
@@ -132,6 +133,10 @@ export const assignRiderToErrand = async (req, res) => {
     const driver = await Driver.findById(driverId).populate("userId", "name phone _id");
     if (!driver) return res.status(404).json({ success: false, message: "Driver not found" });
 
+    // One job at a time.
+    const busyWith = await getActiveJob(driver, { exceptId: errand._id });
+    if (busyWith) return res.status(409).json(riderBusyBlock(busyWith));
+
     if (!driver.isOnline || !driver.isAvailable) {
       return res.status(400).json({ success: false, message: "Driver is not available" });
     }
@@ -192,6 +197,10 @@ export const acceptErrand = async (req, res) => {
     if (errand.status !== "RIDER_ASSIGNED") {
       return res.status(400).json({ success: false, message: `Cannot accept from status: ${errand.status}` });
     }
+
+    // One job at a time (this errand itself doesn't count).
+    const activeJob = await getActiveJob(driver, { exceptId: errand._id });
+    if (activeJob) return res.status(409).json(activeJobBlock(activeJob));
 
     errand.status = "ACCEPTED";
     errand.acceptedAt = new Date();
