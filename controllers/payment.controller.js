@@ -1952,7 +1952,8 @@ export const handlePaystackWebhook = async (req, res) => {
     if (eventType === "charge.completed" && status === "successful") {
       const payment =
         (await Payment.findOne({ gatewayReference: txRef })) ||
-        (await Payment.findOne({ paystackReference: txRef }));
+        (await Payment.findOne({ paystackReference: txRef })) ||
+        (await Payment.findOne({ checkoutRefs: txRef })); // a reopened checkout page
 
       // Don't trust the webhook body alone: ask Flutterwave for the
       // transaction and check the full amount was paid (a bank transfer can
@@ -1978,6 +1979,11 @@ export const handlePaystackWebhook = async (req, res) => {
         payment.paidAt = new Date();
         payment.verifiedAt = new Date();
         payment.webhookData = event.data;
+        // Checkout page: record how they actually paid (card, bank transfer, OPay...).
+        const channel = String(verified?.channel || verified?.payment_type || event.data?.payment_type || "").toLowerCase();
+        if (payment.paymentMethod === "checkout" && channel) {
+          payment.paymentMethod = channel.includes("opay") ? "opay" : channel.includes("transfer") || channel === "account" ? "bank_transfer" : channel.includes("ussd") ? "ussd" : "card";
+        }
         payment.metadata = {
           ...payment.metadata,
           escrowStatus: "held",

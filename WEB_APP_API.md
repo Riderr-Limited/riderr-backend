@@ -40,7 +40,7 @@ Full request and response examples for customers and riders are in [RIDERR_APP_A
 - **Money:** amounts are in naira (NGN).
 - **Times:** dates are ISO UTC. Times that people set (rider shifts, bonus windows) are Nigeria time.
 - **IDs:** a malformed ID in a URL returns `400 INVALID_ID`.
-- **Card details:** the current card flow sends card details to the backend ([4.3](#43-paying)). Never log them, and never keep them in state longer than the request.
+- **Payments:** customers pay on Flutterwave's checkout page ([4.3](#43-paying)); the website never handles card numbers. There is no cash on delivery.
 
 ---
 
@@ -145,10 +145,12 @@ There are two kinds of rider:
 
 | Step | Endpoint | Notes |
 |---|---|---|
-| Book | `POST /deliveries/request` | `{ pickupAddress, pickupLat, pickupLng, dropoffAddress, dropoffLat, dropoffLng, recipientName, recipientPhone, itemType, itemDescription?, paymentMethod: "cash" \| "card" \| "transfer" }`. Card and transfer return a payment `reference`. Unpaid card and transfer bookings are cancelled after 5 minutes |
+| Book | `POST /deliveries/request` | `{ pickupAddress, pickupLat, pickupLng, dropoffAddress, dropoffLat, dropoffLng, recipientName, recipientPhone, itemType, itemDescription?, scheduledFor? }`. **No cash:** leave out `paymentMethod` (or send `"checkout"`); `"cash"` returns `400 CASH_NOT_ACCEPTED`. Then pay with the checkout page ([4.3](#43-paying)). Unpaid bookings are cancelled after 15 minutes |
+| Schedule for later | Same call with `scheduledFor` (ISO date-time, 30 min to 7 days ahead) | `400 INVALID_SCHEDULE_TIME` otherwise. Pay now; riders can book it in advance, and it goes out 30 minutes before the time ([details](RIDERR_APP_API.md#scheduling-a-delivery)) |
+| Codes | `GET /deliveries/:id/codes` | The pickup and delivery codes as QR text + 6 digits. Draw each `qr` as a QR code (e.g. the `qrcode` npm package) with the digits under it, and add "Share delivery code with the recipient" ([details](RIDERR_APP_API.md#pickup-and-delivery-codes)) |
 | My deliveries | `GET /deliveries/my`, `GET /deliveries/customer/active` | |
 | Details and tracking | `GET /deliveries/:id`, `GET /deliveries/:id/track` | Only the customer, the rider, the company and admins can see it |
-| Search again | `POST /deliveries/:id/retry-search` | **New.** Sends a delivery still waiting for a rider out again, best riders first. `429 RETRY_TOO_SOON` within a minute of the last search (`retryAfterSeconds`); `NOT_SEARCHING` once a rider has it; `PAYMENT_REQUIRED` if unpaid. Returns `{ ridersNearby, notified }` |
+| Search again | `POST /deliveries/:id/retry-search` | **New.** Sends a delivery still waiting for a rider out again, best riders first. `429 RETRY_TOO_SOON` within a minute of the last search (`retryAfterSeconds`); `NOT_SEARCHING` once a rider has it; `PAYMENT_REQUIRED` if unpaid; `SCHEDULED` for a scheduled delivery. Returns `{ ridersNearby, notified }` |
 | Confirm received | `POST /payments/complete-and-settle/:id { "verified": true, "review": "optional text" }` | Releases the rider's payout. If the payout fails, it's still a success, with `settlement.success: false` ("will be completed shortly") |
 | Rate | `POST /deliveries/:id/rate { rating: 1-5, review? }` | |
 | Cancel | `POST /deliveries/:id/cancel { "reason" }` | Free before a rider is assigned; 10% fee after; 20% after pickup |
@@ -157,26 +159,23 @@ There are two kinds of rider:
 
 ### 4.3 Paying
 
-The same flow works for deliveries, rides and a rider's commission payment.
+**Use the Flutterwave checkout page for everything** (deliveries, rides, errands). Card numbers never touch the website or Riderr's servers, and the customer can pay by **card, bank transfer, OPay or USSD**.
 
-- **Card:**
-  1. `POST /payments/charge-card` with `{ "reference", "cardDetails": { "number", "cvv", "expiry_month", "expiry_year", "pin"? } }`.
-  2. If the response says `requiresOtp: true`, ask for the OTP the bank sent, then call `POST /payments/submit-otp { "reference", "otp" }`.
-  3. If it says `requiresPin: true`, ask for the card PIN, then call `POST /payments/submit-pin { "reference", "pin" }`.
-  4. Cards that need a 3-D Secure redirect page aren't supported yet. Offer bank transfer instead.
-- **Bank transfer:** call `POST /payments/initiate-bank-transfer { "deliveryId" }` (or `{ "rideId" }`) to get an account to pay into.
-  - If no account can be created, you get `503 TRANSFER_UNAVAILABLE`; ask for card.
-  - The payment is confirmed automatically when the money arrives.
-- **Check the status:** poll `GET /payments/status/:reference` every 5 seconds until it's paid.
-  - `GET /payments/verify/:reference` checks with Flutterwave directly.
-  - A short payment returns `400 AMOUNT_MISMATCH` (contact support).
-- **Recommended for the website:** a hosted checkout such as Flutterwave Inline/Standard, so card numbers never touch Riderr's servers. That needs a small backend addition; ask before building it.
+1. `POST /payments/checkout` with exactly one of `{ "deliveryId" }`, `{ "rideId" }` or `{ "errandId" }`, plus `"redirectUrl": "https://riderr.ng/app/payment-done"`.
+2. Response: `{ link, reference, amount, currency, channels, expiresAt }`. **Redirect the browser to `link`** (`window.location.href = link`).
+3. Flutterwave sends the customer back to `redirectUrl` with `?status=...&tx_ref=...`. On that page, poll `GET /payments/status/:reference` every 3-5 seconds until it's paid (up to a minute), then open the booking. Don't trust `status` in the URL on its own.
+
+- `redirectUrl` must be on `riderr.ng` (or `localhost` for development); anything else is ignored.
+- Calling it again (the customer came back without paying) gives a fresh link for the same payment.
+- Errors: `JOB_REQUIRED`, `NO_PAYMENT`/`404`, `JOB_CANCELLED`, `ALREADY_PAID`, `503 CHECKOUT_UNAVAILABLE`.
+- Full response example: [RIDERR_APP_API.md](RIDERR_APP_API.md#paying-the-checkout-page-card-bank-transfer-opay-ussd).
+- The older endpoints (`/payments/charge-card`, `/payments/initiate-bank-transfer`) still work for a rider's commission payment, but customers should use the checkout page.
 
 ### 4.4 Rides
 
 | Step | Endpoint | Notes |
 |---|---|---|
-| Book | `POST /rides` | `{ pickupLat, pickupLng, pickupAddress, dropoffLat, dropoffLng, dropoffAddress, vehicleType, customerName, customerPhone, paymentMethod: "card" \| "bank_transfer", expectedFare }`. `expectedFare` is the quoted fare. `FARE_CHANGED` means quote again. Returns a payment `reference`; pay as in [4.3](#43-paying) |
+| Book | `POST /rides` | `{ pickupLat, pickupLng, pickupAddress, dropoffLat, dropoffLng, dropoffAddress, vehicleType, customerName, customerPhone, paymentMethod: "card" \| "bank_transfer", expectedFare }`. `expectedFare` is the quoted fare. `FARE_CHANGED` means quote again. Then pay with `POST /payments/checkout { rideId }` ([4.3](#43-paying)) |
 | Active ride | `GET /rides/active` | |
 | History | `GET /rides/my-rides` | |
 | Cancel | `POST /rides/:rideId/cancel { "reason" }` | Free before a rider accepts; ₦200 after. Not once the trip has started (`TRIP_IN_PROGRESS`) |
@@ -188,9 +187,20 @@ The same flow works for deliveries, rides and a rider's commission payment.
 
 ### 4.5 Errands and pay-on-delivery
 
-These are existing features, still served by the same endpoints:
-- **Errands** (customer): `POST /errands` (`errandType`, `description`, pickup and destination, `estimatedItemCost`, `spendingLimit`, `paymentMethod` and so on), `GET /errands`, `GET /errands/:id`, `PATCH /errands/:id/cancel`, `PATCH /errands/:id/confirm-completion`, `POST /errands/:id/dispute`.
-- **Pay-on-delivery** (customer): `POST /pod` (product, fees, pickup and drop-off, recipient), `GET /pod`, `GET /pod/:id`, `POST /pod/:id/reject`, `PATCH /pod/:id/cancel`.
+**Errands** are paid in the app up front: **item money** (`spendingLimit`, what the rider may spend) **+ the errand fee**, which Riderr works out from the distance.
+
+| Step | Endpoint | Notes |
+|---|---|---|
+| Create | `POST /errands` | `errandType`, `description`, `pickupAddress`, **`pickupLat`, `pickupLng`** (required), destination and its lat/lng, `spendingLimit`, `companyId`. Response `payment: { reference, total, itemMoney, deliveryFee }` |
+| Pay | `POST /payments/checkout { errandId }` | It can only be given to a rider once paid |
+| Money | `GET /errands/:id/payment` | `{ status, total, itemMoney, deliveryFee, itemMoneyStatus, payoutStatus, refund }` |
+| Confirm done | `PATCH /errands/:id/confirm-completion` | `settlement: { spent, paidToRider, refundToCustomer }` |
+| Cancel | `PATCH /errands/:id/cancel` | Before the rider starts: full refund |
+| Others | `GET /errands`, `GET /errands/:id`, `POST /errands/:id/dispute` | |
+
+The rider gets the item money when they start, and the fee after the customer confirms. Unused item money is refunded to the customer.
+
+**Pay-on-delivery** (customer): `POST /pod` (product, fees, pickup and drop-off, recipient), `GET /pod`, `GET /pod/:id`, `POST /pod/:id/reject`, `PATCH /pod/:id/cancel`.
 
 ---
 
@@ -232,14 +242,15 @@ Riders use exactly the endpoints in [RIDERR_APP_API.md Part 1](RIDERR_APP_API.md
 | Endpoint | Use |
 |---|---|
 | `GET /deliveries/driver/nearby?lat=&lng=`, `GET /rides/driver/nearby?lat=&lng=` | Jobs offered to this rider (best riders get them first) |
-| `POST /deliveries/:id/accept`, `/reject { reason }`, `/start`, `/complete` | Delivery steps (`NOT_OFFERED_YET`, `NOT_OPEN`) |
+| `POST /deliveries/:id/accept`, `/reject { reason }`, `/start { code }`, `/complete { code }` | Delivery steps (`NOT_OFFERED_YET`, `NOT_OPEN`). `start` needs the sender's pickup code and `complete` the recipient's code: 6 digits, or the QR text if you add a scanner (e.g. `html5-qrcode`). `CODE_REQUIRED`, `CODE_INVALID`, `423 CODE_LOCKED` |
+| `GET /deliveries/marketplace?lat=&lng=`, `POST /deliveries/:id/claim`, `/unclaim`, `GET /driver/scheduled` | Scheduled deliveries riders can book in advance ([details](DRIVER_API.md#scheduled-deliveries-marketplace)) |
 | `POST /deliveries/:id/cancel { reason }` | Before pickup it goes to another rider (`ITEM_PICKED_UP` after pickup) |
 | `POST /rides/:id/accept`, `/reject`, `/arrive`, `/start`, `/complete` | Ride steps (`RIDE_TAKEN`) |
-| `GET /deliveries/driver/active`, `GET /rides/active` | Current job |
+| `GET /driver/active-jobs` | All current jobs, and whether the rider can take more |
 
 The website currently uses `/driver/deliveries/start/:id` and `/driver/deliveries/complete/:id`. Those still work, and so do `/deliveries/:id/start` and `/complete`.
 
-**One job at a time:** while a rider has an active job, these lists and accepts return `409 ACTIVE_JOB` with `activeJob`; show that job instead. Keep sending location ([details](DRIVER_API.md#one-job-at-a-time)).
+**Up to 3 jobs at once:** a rider can carry up to 3 deliveries or errands with pickups within 3 km; rides can't be combined. Full: `409 JOB_LIMIT_REACHED`; too far: `409 JOB_TOO_FAR`; mixing with a ride: `409 ACTIVE_JOB`. Keep sending location ([details](DRIVER_API.md#several-jobs-at-once-up-to-3)).
 
 **New jobs arrive live** as `delivery:new_request` and `ride:new_request` ([section 7](#7-live-updates-socketio)). Play a sound and show the job: browsers don't receive the app's push notifications.
 
@@ -309,7 +320,7 @@ Company riders don't go through identity checks (the company vouches for them) a
 
 | Step | Endpoint | Notes |
 |---|---|---|
-| Open requests | `GET /company/delivery-requests?status=created&page=` | Paid or cash deliveries with no company yet |
+| Open requests | `GET /company/delivery-requests?status=created&page=` | Paid deliveries with no company yet |
 | Take one | `POST /company/delivery-requests/:deliveryId/accept` | The company takes the job; then assign a rider |
 | Assign a rider | `POST /company/delivery-requests/:deliveryId/assign-driver { "driverId" }` | The rider must belong to the company, be online and be free (`409 RIDER_BUSY` if they're on any job) |
 | Company's deliveries | `GET /company/managed-deliveries`, `GET /company/deliveries`, `GET /company-dashboard/deliveries` | |
@@ -317,7 +328,8 @@ Company riders don't go through identity checks (the company vouches for them) a
 
 **What the status update does:**
 - **Cancelling a paid delivery** now queues a **full refund** to the customer: the company cancelled, so there's no fee. Before, the refund was silently lost.
-- **Marking a cash delivery `delivered`** records Riderr's commission and frees the rider.
+- **Marking an older cash delivery `delivered`** records Riderr's commission and frees the rider. New deliveries are all paid in the app.
+- **Assigning a rider** who is full, on a ride, or whose jobs are too far from this pickup returns `409 RIDER_BUSY` with `reason` (`JOB_LIMIT_REACHED`, `JOB_TOO_FAR`, `ACTIVE_JOB`). Pick another rider.
 
 ### 6.5 Earnings and payments
 
@@ -402,7 +414,15 @@ Notifications carry `type` (category) and `data.type` (the specific event, e.g. 
 | `AMOUNT_MISMATCH` | 400 | Payment received doesn't match the amount due |
 | `FARE_CHANGED` | 400 | Quote the ride again |
 | `RETRY_TOO_SOON`, `NOT_SEARCHING`, `PAYMENT_REQUIRED` | 429/400 | "Search again" |
-| `ACTIVE_JOB` | 409 | The rider must finish their current job first |
+| `ACTIVE_JOB` | 409 | Rides can't be combined with other jobs |
+| `JOB_LIMIT_REACHED`, `JOB_TOO_FAR` | 409 | The rider is carrying 3 jobs / the pickup is too far from their jobs |
+| `RIDER_BUSY` | 409 | (company, admin) That rider can't take this job; `reason` says why |
+| `CASH_NOT_ACCEPTED` | 400 | Cash isn't accepted: pay with the checkout page |
+| `JOB_REQUIRED`, `NO_PAYMENT`, `JOB_CANCELLED`, `ALREADY_PAID` | 400/404 | Checkout |
+| `CHECKOUT_UNAVAILABLE` | 503 | Try again shortly |
+| `INVALID_SCHEDULE_TIME`, `SCHEDULED` | 400 | Scheduling |
+| `CODE_REQUIRED`, `CODE_INVALID` / `CODE_LOCKED` | 400 / 423 | Pickup and delivery codes |
+| `PAYMENT_REQUIRED`, `OVER_BUDGET` | 400 | Errand not paid yet / spend more than the item money |
 | `RIDER_BUSY` | 409 | Company: that rider is on another job; pick someone else |
 | `NOT_OFFERED_YET`, `RIDE_TAKEN`, `NOT_OPEN`, `ITEM_PICKED_UP`, `TRIP_IN_PROGRESS` | 403/409/400 | Rider job actions |
 | `INDIVIDUAL_ONLY`, `BELOW_MINIMUM`, `WITHDRAWAL_*` | various | Bonus withdrawals |

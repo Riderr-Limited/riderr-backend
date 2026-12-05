@@ -15,7 +15,9 @@ import { recordCashCommission, recordCashDelivery } from "../services/payments/c
 import { workBlock } from "../services/payments/commission.service.js";
 import { findCompanyAdminUser } from "../utils/companyUser.js";
 import { markRefundPending, pendingRefundMessage } from "../services/payments/refund.service.js";
-import { getActiveJob, activeJobBlock } from "../services/rider/activeJob.service.js";
+import { getActiveJob, getActiveJobs, activeJobBlock, riderBusyBlock, capacityBlock, stackingContext, jobCapacityProblem } from "../services/rider/activeJob.service.js";
+import { verifyHandover, handoverErrorResponse, newHandoverCodes, getHandoverCodes } from "../services/delivery/handover.service.js";
+import { scheduleFromBooking, notOnHold, listMarketplace, claimScheduled, unclaimScheduled, listMyScheduled } from "../services/delivery/scheduled.service.js";
 
 // Notify all admin users
 const notifyAdmins = async (title, message, data = {}) => {
@@ -342,12 +344,12 @@ export const getNearbyDeliveryRequests = async (req, res) => {
     const block = workBlock(driver);
     if (block) return res.status(403).json(block);
 
-    // One job at a time: a rider on a job can't see new ones.
-    const activeJob = await getActiveJob(driver);
-    if (activeJob) return res.status(409).json(activeJobBlock(activeJob));
+    // Up to RIDER_MAX_ACTIVE_JOBS jobs at once, nearby only; rides can't be combined.
+    const stack = await stackingContext(driver);
+    if (stack.blocked) return res.status(409).json(capacityBlock(stack.blocked));
 
     // Check if driver is available
-    if (!driver.isOnline || !driver.isAvailable || driver.currentDeliveryId) {
+    if (!driver.isOnline || (!stack.busy && !driver.isAvailable)) {
       return res.status(400).json({
         success: false,
         code: "NOT_AVAILABLE",
@@ -383,6 +385,7 @@ export const getNearbyDeliveryRequests = async (req, res) => {
     //  STEP 1: Get all available deliveries with basic filters
     const deliveries = await Delivery.find({
       status: "created",
+      ...notOnHold(),
       driverId: null, // matches missing too (re-dispatched deliveries)
       ...visibleToDriverFilter(driver._id),
     })
@@ -514,6 +517,7 @@ export const getNearbyDeliveryRequests = async (req, res) => {
     // Sort by distance (closest first)
     nearbyDeliveries.sort((a, b) => a.distanceFromDriver - b.distanceFromDriver);
 
+    if (stack.busy) nearbyDeliveries.splice(0, nearbyDeliveries.length, ...nearbyDeliveries.filter((d) => stack.isNear(d.pickup)));
     console.log(` Final nearby deliveries: ${nearbyDeliveries.length}`);
 
     // Count payment types for debugging
@@ -603,15 +607,15 @@ export const acceptDelivery = async (req, res) => {
       return res.status(403).json(commissionStop);
     }
 
-    // One job at a time: finish the current job first.
-    const activeJob = await getActiveJob(driver);
-    if (activeJob) {
+    // Up to RIDER_MAX_ACTIVE_JOBS jobs at once, nearby only; rides can't be combined.
+    const stack = await stackingContext(driver);
+    if (stack.blocked) {
       await session.abortTransaction();
       await session.endSession();
-      return res.status(409).json(activeJobBlock(activeJob));
+      return res.status(409).json(capacityBlock(stack.blocked));
     }
 
-    if (!driver.isOnline || !driver.isAvailable || driver.currentDeliveryId) {
+    if (!driver.isOnline || (!stack.busy && !driver.isAvailable)) {
       await session.abortTransaction();
       await session.endSession();
       
@@ -640,6 +644,20 @@ export const acceptDelivery = async (req, res) => {
         success: false,
         message: "This delivery request no longer exists or has been cancelled",
       });
+    }
+
+    // Scheduled deliveries are booked from the marketplace, not accepted here.
+    if (delivery.schedule?.hold) {
+      await session.abortTransaction();
+      await session.endSession();
+      return res.status(400).json({ success: false, code: "SCHEDULED_USE_CLAIM", message: "This is a scheduled delivery. Book it from the marketplace (POST /api/deliveries/:id/claim)." });
+    }
+
+    const tooMuch = stack.check("delivery", delivery.pickup);
+    if (tooMuch) {
+      await session.abortTransaction();
+      await session.endSession();
+      return res.status(409).json(capacityBlock(tooMuch));
     }
 
     // Priority dispatch: only riders this request was offered to can take it.
@@ -981,6 +999,15 @@ export const startDelivery = async (req, res) => {
       });
     }
 
+    // Pickup code: the sender shows the QR or reads the code.
+    try {
+      await verifyHandover(delivery._id, "pickup", req.body?.code ?? req.body?.otp, { session });
+    } catch (e) {
+      await session.abortTransaction();
+      session.endSession();
+      return handoverErrorResponse(res, e);
+    }
+
     // Verify payment is secured (skip check for cash payments)
     const isCashDelivery = delivery.payment?.method === 'cash';
     if (!isCashDelivery) {
@@ -1098,6 +1125,15 @@ export const completeDelivery = async (req, res) => {
             : `Cannot complete delivery from status: ${anyDelivery.status}`
           : "Delivery not found",
       });
+    }
+
+    // Drop-off code: the recipient shows the QR or reads the code.
+    try {
+      await verifyHandover(delivery._id, "dropoff", req.body?.code ?? req.body?.otp, { session });
+    } catch (e) {
+      await session.abortTransaction();
+      session.endSession();
+      return handoverErrorResponse(res, e);
     }
 
     // Mark as delivered (waiting for customer verification)
@@ -2538,6 +2574,29 @@ export const createDeliveryRequest = async (req, res) => {
       });
     }
 
+    // Deliveries are paid in the app before a rider is looked for: no cash.
+    // "checkout" = Flutterwave payment page (card, bank transfer, OPay, USSD).
+    const method = paymentMethod || "checkout";
+    if (method === "cash") {
+      return res.status(400).json({
+        success: false,
+        code: "CASH_NOT_ACCEPTED",
+        message: "Cash isn't accepted. Pay in the app by card, bank transfer or OPay.",
+      });
+    }
+    if (!["card", "transfer", "checkout"].includes(method)) {
+      return res.status(400).json({ success: false, code: "INVALID_PAYMENT_METHOD", message: "paymentMethod must be checkout, card or transfer" });
+    }
+    const PAY_WINDOW_MIN = Number(process.env.DELIVERY_PAYMENT_WINDOW_MINUTES || 15);
+
+    // Optional: book for later. It waits in the rider marketplace until shortly before.
+    let schedule = null;
+    try {
+      schedule = scheduleFromBooking(req.body.scheduledFor);
+    } catch (e) {
+      return res.status(e.statusCode || 400).json({ success: false, code: e.code, message: e.message });
+    }
+
     const pickup = {
       lat: parseFloat(pickupLat),
       lng: parseFloat(pickupLng),
@@ -2658,16 +2717,18 @@ export const createDeliveryRequest = async (req, res) => {
       estimatedDurationMin: Math.ceil(distance * 3),
 
       payment: {
-        method: paymentMethod || "cash",
-        status: paymentMethod === "cash" ? "pending" : "pending_payment",
+        method,
+        status: "pending_payment",
       },
 
-      // Auto-cancel after 5 min if non-cash payment not completed
-      paymentExpiresAt: paymentMethod && paymentMethod !== "cash"
-        ? new Date(Date.now() + 5 * 60 * 1000)
-        : null,
+      // Cancelled automatically if not paid in time (DELIVERY_PAYMENT_WINDOW_MINUTES).
+      paymentExpiresAt: new Date(Date.now() + PAY_WINDOW_MIN * 60 * 1000),
 
       status: "created",
+
+      // Pickup and drop-off codes (QR + 6 digits) for the handover.
+      handover: newHandoverCodes(),
+      ...(schedule ? { schedule } : {}),
 
       dispatch: { enabled: dispatchConfig().enabled },
     };
@@ -2695,7 +2756,8 @@ export const createDeliveryRequest = async (req, res) => {
     //  AUTO-INITIALIZE PAYMENT FOR CARD / TRANSFER 
     let paymentData = null;
 
-    if (paymentMethod && paymentMethod !== "cash") {
+    {
+      const paymentMethod = method;
       try {
         const PLATFORM_FEE_PCT = parseFloat(process.env.PLATFORM_FEE_PERCENTAGE) || 10;
         const totalAmount = fareDetails.totalFare;
@@ -2712,7 +2774,7 @@ export const createDeliveryRequest = async (req, res) => {
           gatewayReference: reference,
           paystackReference: reference,
           status: "pending",
-          paymentMethod: paymentMethod === "transfer" ? "bank_transfer" : "card",
+          paymentMethod: paymentMethod === "transfer" ? "bank_transfer" : paymentMethod === "checkout" ? "checkout" : "card",
           companyAmount,
           platformFee,
           paymentType: "escrow",
@@ -2741,7 +2803,8 @@ export const createDeliveryRequest = async (req, res) => {
           },
           // Card: app shows card form and calls /api/payments/charge-card
           // Transfer: app shows bank details and polls /api/payments/status/:reference
-          nextAction: paymentMethod === "transfer" ? "show_bank_details" : "show_card_form",
+          nextAction: paymentMethod === "transfer" ? "show_bank_details" : paymentMethod === "card" ? "show_card_form" : "open_checkout",
+          checkout: { endpoint: "POST /api/payments/checkout", body: { deliveryId: delivery._id } },
         };
 
         console.log(` Payment record created: ${reference} (${paymentMethod})`);
@@ -2753,7 +2816,10 @@ export const createDeliveryRequest = async (req, res) => {
     // Priority dispatch: best-ranked nearby riders get the request first,
     // then more riders in waves (see services/dispatch/dispatch.service.js).
     // Card/transfer deliveries are dispatched by the job once they're paid.
-    const dispatchResult = await startDispatch(delivery, req.app.get("io"));
+    // Scheduled deliveries wait in the marketplace instead (released later by the dispatch job).
+    const dispatchResult = schedule
+      ? { candidateCount: 0, notifiedCount: 0, deferred: true }
+      : await startDispatch(delivery, req.app.get("io"));
     console.log(
       ` ${dispatchResult.candidateCount} rider(s) nearby, ${dispatchResult.notifiedCount} notified` +
         (dispatchResult.deferred ? " (waiting for payment)" : "")
@@ -4171,6 +4237,9 @@ export const retryDeliverySearch = async (req, res) => {
   try {
     const delivery = await Delivery.findOne({ _id: req.params.deliveryId, customerId: req.user._id });
     if (!delivery) return res.status(404).json({ success: false, message: "Delivery not found" });
+    if (delivery.schedule?.hold) {
+      return res.status(400).json({ success: false, code: "SCHEDULED", message: "This delivery is scheduled. It goes out to riders shortly before the pickup time." });
+    }
     if (delivery.status !== "created" || delivery.driverId) {
       return res.status(400).json({ success: false, code: "NOT_SEARCHING", message: "This delivery isn't waiting for a rider" });
     }
@@ -4213,3 +4282,49 @@ export const retryDeliverySearch = async (req, res) => {
     res.status(500).json({ success: false, message: "Failed to search again" });
   }
 };
+
+
+/**
+ * @desc    The pickup and drop-off codes (and QR text) for the customer
+ * @route   GET /api/deliveries/:deliveryId/codes
+ * @access  Private (the customer who booked it)
+ */
+export const getDeliveryCodes = async (req, res) => {
+  try {
+    const delivery = await Delivery.findOne({ _id: req.params.deliveryId, customerId: req.user._id }).select("_id").lean();
+    if (!delivery) return res.status(404).json({ success: false, message: "Delivery not found" });
+    const codes = await getHandoverCodes(delivery._id);
+    if (!codes) return res.status(404).json({ success: false, code: "NO_CODES", message: "This delivery has no handover codes" });
+    res.set("Cache-Control", "no-store, private");
+    res.status(200).json({ success: true, data: codes });
+  } catch (error) {
+    console.error(" Get delivery codes error:", error);
+    res.status(500).json({ success: false, message: "Failed to get codes" });
+  }
+};
+
+
+// ---------------------------------------------------------------------------
+// Scheduled deliveries: rider marketplace
+// ---------------------------------------------------------------------------
+
+const scheduleHandler = (fn) => async (req, res) => {
+  try {
+    const driver = await Driver.findOne({ userId: req.user._id });
+    if (!driver) return res.status(404).json({ success: false, message: "Driver profile not found" });
+    res.status(200).json({ success: true, data: await fn(driver, req) });
+  } catch (error) {
+    if (error.statusCode) return res.status(error.statusCode).json(error.body || { success: false, code: error.code, message: error.message });
+    console.error(" Scheduled delivery error:", error);
+    res.status(500).json({ success: false, message: "Something went wrong" });
+  }
+};
+
+/** @route GET /api/deliveries/marketplace?lat=&lng=&radiusKm= (rider) */
+export const getMarketplace = scheduleHandler((driver, req) => listMarketplace(driver, req.query));
+/** @route POST /api/deliveries/:deliveryId/claim (rider) */
+export const claimScheduledDelivery = scheduleHandler((driver, req) => claimScheduled(driver, req.params.deliveryId));
+/** @route POST /api/deliveries/:deliveryId/unclaim { reason? } (rider) */
+export const unclaimScheduledDelivery = scheduleHandler((driver, req) => unclaimScheduled(driver, req.params.deliveryId, req.body?.reason));
+/** @route GET /api/driver/scheduled (rider) */
+export const getMyScheduledDeliveries = scheduleHandler((driver) => listMyScheduled(driver));

@@ -354,7 +354,9 @@ Role: `customer` | `company_admin` | `admin`
 
 ## ERRAND
 
-A customer sends a rider to perform a task on their behalf — buying items, picking up documents, moving stock, or any custom task. The rider can be given a cash advance and must record actual spend.
+A customer sends a rider to perform a task on their behalf — buying items, picking up documents, moving stock, or any custom task. The rider must record actual spend.
+
+> **Paid in the app (December 2026).** The customer pays **item money (`spendingLimit`) + an errand fee** through the checkout page (`POST /api/payments/checkout { errandId }`) before a rider can be assigned (`PAYMENT_REQUIRED`). `pickupLat`/`pickupLng` are now required, the fee is set by the server (`serviceFee` and `paymentMethod` sent by the customer are ignored), and the item money goes to the rider at **start**, the fee after the customer **confirms**, with unused item money refunded. Full details: [RIDERR_APP_API.md](RIDERR_APP_API.md#errands-buy-something-and-bring-it) and [DRIVER_API.md](DRIVER_API.md#13-errands-and-pay-on-delivery-jobs).
 
 ### Errand Types
 | Type | Description |
@@ -402,11 +404,11 @@ Role: `customer`
 }
 ```
 
-> `errandType`, `description`, `pickupAddress`, and `companyId` are required.
+> `errandType`, `description`, `pickupAddress`, `pickupLat`, `pickupLng` and `companyId` are required.
 > `spendingLimit` is required for `PURCHASE` errands and cannot exceed `₦500,000` (configurable via `ERRAND_MAX_SPEND` env var).
 > Descriptions containing prohibited keywords (weapon, drug, explosive, illegal, contraband) are rejected.
 
-**Payment Methods:** `CASH` | `CARD` | `WALLET`
+**Payment:** always in the app (stored as `CARD`); the response has a `payment` object with `reference`, `total`, `itemMoney`, `deliveryFee` and how to open the checkout page.
 
 **Response `201`:**
 ```json

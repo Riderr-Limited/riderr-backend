@@ -13,7 +13,7 @@ import { validationResult } from "express-validator";
 import bcrypt from "bcryptjs";
 import { sendNotification } from "../utils/notification.js";
 import { recordCashDelivery, workBlock } from "../services/payments/commission.service.js";
-import { getActiveJob, riderBusyBlock } from "../services/rider/activeJob.service.js";
+import { getActiveJob, getActiveJobs, activeJobBlock, riderBusyBlock, capacityBlock, stackingContext, jobCapacityProblem } from "../services/rider/activeJob.service.js";
 
 /**
  * ========================================
@@ -2214,12 +2214,9 @@ export const assignDriver = async (req, res) => {
     if (block) return res.status(400).json(block);
 
     // One job at a time.
-    const busyWith = await getActiveJob(driver, { exceptId: delivery._id });
+    const busyWith = jobCapacityProblem(driver, await getActiveJobs(driver, { exceptId: delivery._id }), { type: "delivery", pickup: delivery.pickup });
     if (busyWith) return res.status(409).json(riderBusyBlock(busyWith));
 
-    if (driver.currentDeliveryId) {
-      return res.status(400).json({ success: false, message: "Driver already has an active delivery" });
-    }
 
     if (!["created", "assigned"].includes(delivery.status)) {
       return res.status(400).json({

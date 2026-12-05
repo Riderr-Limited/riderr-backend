@@ -9,7 +9,7 @@ const paymentSchema = new mongoose.Schema(
       type: mongoose.Schema.Types.ObjectId,
       ref: "Delivery",
       required: function () {
-        return !this.rideId && this.purpose !== "commission";
+        return !this.rideId && !this.errandId && this.purpose !== "commission";
       },
       index: true,
     },
@@ -17,7 +17,8 @@ const paymentSchema = new mongoose.Schema(
     // "commission": a rider paying Riderr the commission they owe from cash jobs.
     purpose: {
       type: String,
-      enum: ["job", "commission"],
+      // errand_unused: a record of unused errand item money to refund to the customer.
+      enum: ["job", "commission", "errand_unused"],
       default: "job",
       index: true,
     },
@@ -27,6 +28,17 @@ const paymentSchema = new mongoose.Schema(
       index: true,
       default: null,
     },
+    // Errands: the customer pays item money + delivery fee up front. The item
+    // money goes to the rider when they start; the fee after completion.
+    errandId: {
+      type: mongoose.Schema.Types.ObjectId,
+      ref: "Errand",
+      index: true,
+      default: null,
+    },
+    // Extra Flutterwave checkout references for this payment (a new one is
+    // made if a checkout page has to be opened again). The webhook matches them.
+    checkoutRefs: { type: [String], index: true, default: undefined },
     customerId: {
       type: mongoose.Schema.Types.ObjectId,
       ref: "User",
@@ -105,6 +117,8 @@ const paymentSchema = new mongoose.Schema(
         "ussd",
         "qr",
         "mobile_money",
+        "opay",
+        "checkout", // Flutterwave payment page; the channel used is saved on payment
         "cash",
       ],
       default: "card",
@@ -339,6 +353,20 @@ paymentSchema.post("save", async function (doc) {
       } catch (e) {
         console.error("Commission payment apply failed:", e.message);
       }
+    }
+    return;
+  }
+  // Errands paid in the app: mark the errand paid / refunded.
+  if (doc.errandId && doc.metadata?.kind === "errand") {
+    try {
+      const Errand = mongoose.model("Errand");
+      if (doc.$locals.becameSuccessful) {
+        await Errand.updateOne({ _id: doc.errandId, paymentStatus: { $ne: "PAID" } }, { $set: { paymentStatus: "PAID" } });
+      } else if (doc.$locals.becameRefunded) {
+        await Errand.updateOne({ _id: doc.errandId }, { $set: { paymentStatus: "REFUNDED" } });
+      }
+    } catch (e) {
+      console.error("Payment -> errand sync failed:", e.message);
     }
     return;
   }

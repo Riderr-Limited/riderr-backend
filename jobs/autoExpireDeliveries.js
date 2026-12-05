@@ -35,14 +35,14 @@ const startAutoExpireJob = () => {
         delivery.cancelledBy = {
           userId: delivery.customerId,
           role: 'system',
-          reason: 'Payment not completed within 5 minutes',
+          reason: 'Payment not completed in time',
         };
         await delivery.save();
 
         await sendNotification({
           userId: delivery.customerId,
           title: 'Delivery Cancelled',
-          message: 'Your delivery was cancelled because payment was not completed within 5 minutes.',
+          message: 'Your delivery was cancelled because payment was not completed in time. Book again whenever you are ready.',
           data: {
             type: 'delivery_auto_cancelled',
             deliveryId: delivery._id,
@@ -66,6 +66,7 @@ const startAutoExpireJob = () => {
       const unassigned = await Delivery.find({
         status: 'created',
         driverId: null, // matches missing too (re-dispatched deliveries)
+        'schedule.hold': { $ne: true }, // scheduled: waiting in the marketplace
         createdAt: { $lte: oneMinuteAgo },
         // Only alert once per minute — skip if already alerted in the last 55 seconds
         $or: [

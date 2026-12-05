@@ -3,7 +3,8 @@ import Driver from "../models/riders.models.js";
 import User from "../models/user.models.js";
 import { sendNotification } from "../utils/notification.js";
 import { notifyCompany } from "../utils/companyNotify.js";
-import { getActiveJob, activeJobBlock, riderBusyBlock } from "../services/rider/activeJob.service.js";
+import { getActiveJob, getActiveJobs, activeJobBlock, riderBusyBlock, capacityBlock, stackingContext, jobCapacityProblem } from "../services/rider/activeJob.service.js";
+import { quoteErrand, createErrandPayment, releaseItemMoney, settleErrand, refundErrand, errandPaymentStatus } from "../services/errands/errandPayment.service.js";
 
 //  helpers 
 
@@ -36,6 +37,9 @@ export const createErrand = async (req, res) => {
     if (!errandType || !description || !pickupAddress || !companyId) {
       return res.status(400).json({ success: false, message: "errandType, description, pickupAddress and companyId are required" });
     }
+    if (!Number.isFinite(Number(pickupLat)) || !Number.isFinite(Number(pickupLng))) {
+      return res.status(400).json({ success: false, message: "pickupLat and pickupLng are required" });
+    }
 
     // Safety check
     if (isProhibited(description) || isProhibited(specialInstructions)) {
@@ -51,6 +55,14 @@ export const createErrand = async (req, res) => {
       if (spendingLimit > MAX_SPENDING_LIMIT) {
         return res.status(400).json({ success: false, message: `Spending limit cannot exceed ${MAX_SPENDING_LIMIT.toLocaleString()}` });
       }
+    }
+
+    // Priced on the server and paid in the app (no cash): item money + delivery fee.
+    let quote;
+    try {
+      quote = quoteErrand({ errandType, spendingLimit, estimatedItemCost, pickupLat, pickupLng, destinationLat, destinationLng });
+    } catch (e) {
+      return res.status(e.statusCode || 400).json({ success: false, code: e.code, message: e.message });
     }
 
     const errand = new Errand({
@@ -75,13 +87,15 @@ export const createErrand = async (req, res) => {
       estimatedItemCost: Number(estimatedItemCost) || 0,
       spendingLimit:     Number(spendingLimit) || 0,
       customerAdvance:   Number(customerAdvance) || 0,
-      serviceFee:        Number(serviceFee) || 0,
-      paymentMethod:     paymentMethod || "CASH",
+      serviceFee:        quote.deliveryFee,
+      paymentMethod:     "CARD", // paid in the app (checkout: card, transfer, OPay)
+      paymentStatus:     "UNPAID",
       companyId:         companyId || null, // optional  customer can pick a company
     });
 
     addAudit(errand, "ERRAND_CREATED", customer, "customer");
     await errand.save();
+    const payment = await createErrandPayment(errand, customer, quote);
 
     await notifyCompany(
       errand.companyId,
@@ -93,8 +107,16 @@ export const createErrand = async (req, res) => {
 
     res.status(201).json({
       success: true,
-      message: "Errand created successfully",
+      message: "Errand created. Pay to send it to riders.",
       data: errand,
+      payment: {
+        reference: payment.paystackReference,
+        total: quote.total,
+        itemMoney: quote.itemMoney,
+        deliveryFee: quote.deliveryFee,
+        currency: "NGN",
+        checkout: { endpoint: "POST /api/payments/checkout", body: { errandId: errand._id } },
+      },
     });
   } catch (error) {
     console.error(" createErrand error:", error);
@@ -130,14 +152,18 @@ export const assignRiderToErrand = async (req, res) => {
       return res.status(400).json({ success: false, message: `Cannot assign rider from status: ${errand.status}` });
     }
 
+    if (errand.paymentStatus !== "PAID") {
+      return res.status(400).json({ success: false, code: "PAYMENT_REQUIRED", message: "The customer hasn't paid for this errand yet" });
+    }
     const driver = await Driver.findById(driverId).populate("userId", "name phone _id");
     if (!driver) return res.status(404).json({ success: false, message: "Driver not found" });
 
     // One job at a time.
-    const busyWith = await getActiveJob(driver, { exceptId: errand._id });
+    const heldJobs = await getActiveJobs(driver, { exceptId: errand._id });
+    const busyWith = jobCapacityProblem(driver, heldJobs, { type: "errand", pickup: errand.pickupLocation });
     if (busyWith) return res.status(409).json(riderBusyBlock(busyWith));
 
-    if (!driver.isOnline || !driver.isAvailable) {
+    if (!driver.isOnline || (!heldJobs.length && !driver.isAvailable)) {
       return res.status(400).json({ success: false, message: "Driver is not available" });
     }
 
@@ -199,9 +225,12 @@ export const acceptErrand = async (req, res) => {
     }
 
     // One job at a time (this errand itself doesn't count).
-    const activeJob = await getActiveJob(driver, { exceptId: errand._id });
-    if (activeJob) return res.status(409).json(activeJobBlock(activeJob));
+    const tooMuch = jobCapacityProblem(driver, await getActiveJobs(driver, { exceptId: errand._id }), { type: "errand", pickup: errand.pickupLocation });
+    if (tooMuch) return res.status(409).json(capacityBlock(tooMuch));
 
+    if (errand.paymentStatus !== "PAID") {
+      return res.status(400).json({ success: false, code: "PAYMENT_REQUIRED", message: "The customer hasn't paid for this errand yet" });
+    }
     errand.status = "ACCEPTED";
     errand.acceptedAt = new Date();
     addAudit(errand, "ERRAND_ACCEPTED", driverUser, "driver");
@@ -253,7 +282,9 @@ export const startErrand = async (req, res) => {
       data: { type: "errand_in_progress", errandId: errand._id },
     });
 
-    res.status(200).json({ success: true, message: "Errand started", data: errand });
+    // The item money goes to the rider now so they can buy.
+    const itemMoney = await releaseItemMoney(errand, driver).catch((e) => ({ status: "failed", error: e.message }));
+    res.status(200).json({ success: true, message: "Errand started", data: errand, itemMoney });
   } catch (error) {
     console.error(" startErrand error:", error);
     res.status(500).json({ success: false, message: "Failed to start errand" });
@@ -325,6 +356,10 @@ export const recordExpense = async (req, res) => {
     }
 
     // Enforce spending limit
+    const paid = await errandPaymentStatus(errand._id);
+    if (paid && paid.status === "successful" && Number(actualSpend) > paid.itemMoney) {
+      return res.status(400).json({ success: false, code: "OVER_BUDGET", message: `You can't spend more than the item money paid (${paid.itemMoney.toLocaleString()})` });
+    }
     if (errand.spendingLimit > 0 && Number(actualSpend) > errand.spendingLimit) {
       return res.status(400).json({
         success: false,
@@ -443,7 +478,9 @@ export const confirmErrandCompletion = async (req, res) => {
       }
     }
 
-    res.status(200).json({ success: true, message: "Errand confirmed and completed", data: errand });
+    // Pay the rider their fee (minus unused item money, refunded to the customer).
+    const settlement = await settleErrand(errand).catch((e) => ({ status: "failed", error: e.message }));
+    res.status(200).json({ success: true, settlement, message: "Errand confirmed and completed", data: errand });
   } catch (error) {
     console.error(" confirmErrandCompletion error:", error);
     res.status(500).json({ success: false, message: "Failed to confirm errand completion" });
@@ -503,7 +540,9 @@ export const cancelErrand = async (req, res) => {
       }
     }
 
-    res.status(200).json({ success: true, message: "Errand cancelled", data: errand });
+    // Paid in the app: full refund (queued for the Riderr team).
+    const refund = await refundErrand(errand, user._id, reason).catch((e) => ({ refundPending: false, error: e.message }));
+    res.status(200).json({ success: true, refund, message: "Errand cancelled", data: errand });
   } catch (error) {
     console.error(" cancelErrand error:", error);
     res.status(500).json({ success: false, message: "Failed to cancel errand" });
@@ -631,5 +670,44 @@ export const listErrands = async (req, res) => {
   } catch (error) {
     console.error(" listErrands error:", error);
     res.status(500).json({ success: false, message: "Failed to list errands" });
+  }
+};
+
+
+// RIDER: retry sending the item money (if it failed when the errand started)
+// POST /api/errands/:errandId/item-money
+export const retryItemMoney = async (req, res) => {
+  try {
+    const driver = await Driver.findOne({ userId: req.user._id });
+    if (!driver) return res.status(404).json({ success: false, message: "Driver profile not found" });
+    const errand = await Errand.findOne({ _id: req.params.errandId, driverId: driver._id });
+    if (!errand) return res.status(404).json({ success: false, message: "Errand not found or not assigned to you" });
+    if (!["IN_PROGRESS", "AT_PICKUP"].includes(errand.status)) {
+      return res.status(400).json({ success: false, message: "Item money is sent once the errand has started" });
+    }
+    const itemMoney = await releaseItemMoney(errand, driver);
+    res.status(200).json({ success: true, data: itemMoney });
+  } catch (error) {
+    console.error(" retryItemMoney error:", error);
+    res.status(500).json({ success: false, message: "Failed to send item money" });
+  }
+};
+
+// CUSTOMER / RIDER / COMPANY: the errand's payment
+// GET /api/errands/:errandId/payment
+export const getErrandPayment = async (req, res) => {
+  try {
+    const errand = await Errand.findById(req.params.errandId).select("customerId driverId companyId").lean();
+    if (!errand) return res.status(404).json({ success: false, message: "Errand not found" });
+    const u = req.user;
+    const driver = u.role === "driver" ? await Driver.findOne({ userId: u._id }).select("_id").lean() : null;
+    const allowed = u.role === "admin" || String(errand.customerId) === String(u._id) ||
+      (driver && String(errand.driverId) === String(driver._id)) ||
+      (u.role === "company_admin" && String(errand.companyId) === String(u.companyId?._id || u.companyId));
+    if (!allowed) return res.status(404).json({ success: false, message: "Errand not found" });
+    res.status(200).json({ success: true, data: await errandPaymentStatus(errand._id) });
+  } catch (error) {
+    console.error(" getErrandPayment error:", error);
+    res.status(500).json({ success: false, message: "Failed to get payment" });
   }
 };

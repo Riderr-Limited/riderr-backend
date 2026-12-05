@@ -38,6 +38,7 @@ import {
   deleteCompanyBankAccount,
 } from '../controllers/payment.controller.js';
 import { validateObjectIds } from "../middlewares/validateObjectIds.js";
+import { createCheckout } from '../controllers/checkout.controller.js';
 
 const router = express.Router();
 validateObjectIds(router);
@@ -98,6 +99,8 @@ router.get('/mobile-callback', mobilePaymentCallback);
  *         description: Payment initialized, returns authorization URL
  */
 router.post('/initialize', authenticate, initializeDeliveryPayment);
+// Flutterwave payment page: card, bank transfer, OPay, USSD (see controllers/checkout.controller.js)
+router.post('/checkout', authenticate, createCheckout);
 router.post('/charge-card', authenticate, chargeCard);
 router.post('/submit-otp', authenticate, submitOtp);
 router.post('/submit-pin', authenticate, submitPin);

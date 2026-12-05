@@ -17,6 +17,10 @@ import {
   trackDelivery,
   cancelDeliveryWithRefund,
   retryDeliverySearch,
+  getMarketplace,
+  claimScheduledDelivery,
+  unclaimScheduledDelivery,
+  getDeliveryCodes,
   rateDelivery,
   getDeliveryUpdates,
   getCompanyDeliveries,
@@ -162,6 +166,10 @@ router.post('/calculate-fare', protect, authorize('customer'), calculateDelivery
  *         description: Nearby delivery requests
  */
 router.get('/driver/nearby', protect, authorize('driver'), getNearbyDeliveryRequests);
+// Scheduled deliveries: the rider marketplace (book now, pick up later).
+router.get('/marketplace', protect, authorize('driver'), getMarketplace);
+router.post('/:deliveryId/claim', protect, authorize('driver'), claimScheduledDelivery);
+router.post('/:deliveryId/unclaim', protect, authorize('driver'), unclaimScheduledDelivery);
 router.get('/driver/active', protect, authorize('driver'), getDriverActiveDelivery);
 router.get('/driver/my-deliveries', protect, authorize('driver'), getDriverDeliveries);
 router.get('/driver/stats', protect, authorize('driver'), getDriverDeliveryStats);
@@ -236,6 +244,8 @@ router.get('/:deliveryId', protect, getDeliveryDetails);
 router.get('/:deliveryId/track', protect, trackDelivery);
 router.get('/:deliveryId/updates', protect, getDeliveryUpdates);
 router.post('/:deliveryId/retry-search', protect, authorize('customer'), retryDeliverySearch);
+// Pickup and drop-off codes + QR text, for the customer who booked it.
+router.get('/:deliveryId/codes', protect, authorize('customer'), getDeliveryCodes);
 router.post('/:deliveryId/cancel', protect, cancelDeliveryWithRefund); //  Single route
 router.post('/:deliveryId/rate', protect, authorize('customer'), rateDelivery);
 router.delete('/:deliveryId', protect, authorize('customer'), deleteDelivery);

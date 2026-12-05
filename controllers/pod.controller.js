@@ -5,7 +5,7 @@ import User from "../models/user.models.js";
 import Company from "../models/company.models.js";
 import { sendNotification } from "../utils/notification.js";
 import { notifyCompany } from "../utils/companyNotify.js";
-import { getActiveJob, riderBusyBlock } from "../services/rider/activeJob.service.js";
+import { getActiveJob, getActiveJobs, activeJobBlock, riderBusyBlock, capacityBlock, stackingContext, jobCapacityProblem } from "../services/rider/activeJob.service.js";
 
 //  helpers 
 
@@ -213,7 +213,7 @@ export const assignDriverToPOD = async (req, res) => {
     if (!driver) return res.status(404).json({ success: false, message: "Driver not found" });
 
     // One job at a time.
-    const busyWith = await getActiveJob(driver, { exceptId: pod._id });
+    const busyWith = jobCapacityProblem(driver, await getActiveJobs(driver, { exceptId: pod._id }), { type: "pod", pickup: pod.pickup });
     if (busyWith) return res.status(409).json(riderBusyBlock(busyWith));
 
     pod.driverId = driver._id;
