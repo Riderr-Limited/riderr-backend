@@ -27,7 +27,7 @@ import {
 } from "../services/payments/ridePayment.service.js";
 import { pendingRefundMessage } from "../services/payments/refund.service.js";
 import { workBlock } from "../services/payments/commission.service.js";
-import { getActiveJob, activeJobBlock, riderBusyBlock } from "../services/rider/activeJob.service.js";
+import { getActiveJob, getActiveJobs, activeJobBlock, riderBusyBlock, capacityBlock, stackingContext, jobCapacityProblem } from "../services/rider/activeJob.service.js";
 
 /**
  * Calculate fare based on distance and vehicle type
@@ -399,7 +399,7 @@ export const assignRideToDriver = async (req, res) => {
     }
 
     // One job at a time.
-    const busyWith = await getActiveJob(driver, { exceptId: ride._id });
+    const busyWith = jobCapacityProblem(driver, await getActiveJobs(driver, { exceptId: ride._id }), { type: "ride" });
     if (busyWith) {
       await session.abortTransaction();
       session.endSession();
@@ -481,9 +481,9 @@ export const getNearbyRideRequests = async (req, res) => {
     }
     const commissionStop = workBlock(driver);
     if (commissionStop) return res.status(403).json(commissionStop);
-    // One job at a time: a rider on a job can't see new ones.
-    const activeJob = await getActiveJob(driver);
-    if (activeJob) return res.status(409).json(activeJobBlock(activeJob));
+    // Rides can't be combined with other jobs: free riders only.
+    const rideProblem = (await stackingContext(driver)).check("ride");
+    if (rideProblem) return res.status(409).json(capacityBlock(rideProblem));
 
     if (!driver.isOnline || !driver.isAvailable || driver.currentTripId || driver.currentDeliveryId) {
       return res.status(400).json({ success: false, message: "Go online and finish any current job to see ride requests" });
@@ -588,9 +588,9 @@ export const acceptRide = async (req, res) => {
       if (ride.status !== "searching") {
         return res.status(400).json({ success: false, message: "This ride is no longer available" });
       }
-      // One job at a time: finish the current job first.
-      const activeJob = await getActiveJob(driver);
-      if (activeJob) return res.status(409).json(activeJobBlock(activeJob));
+      // Rides can't be combined with other jobs.
+      const rideProblem = (await stackingContext(driver)).check("ride");
+      if (rideProblem) return res.status(409).json(capacityBlock(rideProblem));
       if (!driver.isOnline || !driver.isAvailable || driver.currentTripId || driver.currentDeliveryId) {
         return res.status(400).json({ success: false, message: "Go online and finish your current job before accepting rides" });
       }

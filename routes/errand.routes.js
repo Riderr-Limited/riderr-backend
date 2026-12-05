@@ -10,6 +10,8 @@ import {
   completeErrand,
   confirmErrandCompletion,
   cancelErrand,
+  retryItemMoney,
+  getErrandPayment,
   raiseErrandDispute,
   getErrandDetails,
   listErrands,
@@ -35,6 +37,8 @@ router.patch("/:errandId/accept",            authorize("driver"), acceptErrand);
 router.patch("/:errandId/start",             authorize("driver"), startErrand);
 router.patch("/:errandId/at-pickup",         authorize("driver"), markAtPickup);
 router.post("/:errandId/expense",            authorize("driver"), recordExpense);
+router.post("/:errandId/item-money",            authorize("driver"), retryItemMoney); // retry sending item money
+router.get("/:errandId/payment",                getErrandPayment); // customer / rider / company / admin, checked in controller
 router.patch("/:errandId/complete",          authorize("driver"), completeErrand);
 router.patch("/:errandId/confirm-completion", authorize("customer", "admin"), confirmErrandCompletion);
 router.patch("/:errandId/cancel",            cancelErrand); // customer / company_admin / admin  checked in controller

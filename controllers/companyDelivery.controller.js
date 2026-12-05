@@ -7,7 +7,7 @@ import mongoose from "mongoose";
 import { sendNotification } from "../utils/notification.js";
 import { markRefundPending, pendingRefundMessage } from "../services/payments/refund.service.js";
 import { recordCashDelivery } from "../services/payments/commission.service.js";
-import { getActiveJob, riderBusyBlock } from "../services/rider/activeJob.service.js";
+import { getActiveJob, getActiveJobs, activeJobBlock, riderBusyBlock, capacityBlock, stackingContext, jobCapacityProblem } from "../services/rider/activeJob.service.js";
 
 /**
  * @desc  Get all open delivery requests (no location filter — company sees everything)
@@ -203,14 +203,15 @@ export const companyAssignDriver = async (req, res) => {
     }
 
     // One job at a time.
-    const busyWith = await getActiveJob(driver, { exceptId: delivery._id });
+    const heldJobs = await getActiveJobs(driver, { exceptId: delivery._id });
+    const busyWith = jobCapacityProblem(driver, heldJobs, { type: "delivery", pickup: delivery.pickup });
     if (busyWith) {
       await session.abortTransaction();
       session.endSession();
       return res.status(409).json(riderBusyBlock(busyWith));
     }
 
-    if (!driver.isOnline || !driver.isAvailable || driver.currentDeliveryId) {
+    if (!driver.isOnline || (!heldJobs.length && !driver.isAvailable)) {
       await session.abortTransaction();
       session.endSession();
       return res.status(400).json({

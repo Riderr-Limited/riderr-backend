@@ -13,7 +13,9 @@ import mongoose from "mongoose";
 import { validationResult } from "express-validator";
 import { sendNotification } from "../utils/notification.js";
 import { visibleToDriverFilter, isOfferedTo, onDriverRejected } from "../services/dispatch/dispatch.service.js";
-import { getActiveJob, activeJobBlock } from "../services/rider/activeJob.service.js";
+import { getActiveJob, getActiveJobs, activeJobBlock, riderBusyBlock, capacityBlock, stackingContext, jobCapacityProblem, maxActiveJobs, stackRadiusKm } from "../services/rider/activeJob.service.js";
+import { verifyHandover, handoverErrorResponse } from "../services/delivery/handover.service.js";
+import { notOnHold } from "../services/delivery/scheduled.service.js";
 
 /**
  * UTILITY FUNCTIONS
@@ -856,12 +858,12 @@ export const getDeliveryRequests = async (req, res) => {
       });
     }
 
-    // One job at a time: a rider on a job can't see new ones.
-    const activeJob = await getActiveJob(driver);
-    if (activeJob) return res.status(409).json(activeJobBlock(activeJob));
+    // Up to RIDER_MAX_ACTIVE_JOBS jobs at once, nearby only; rides can't be combined.
+    const stack = await stackingContext(driver);
+    if (stack.blocked) return res.status(409).json(capacityBlock(stack.blocked));
 
     // Check if driver is available
-    if (!driver.isOnline || !driver.isAvailable || driver.currentDeliveryId) {
+    if (!driver.isOnline || (!stack.busy && !driver.isAvailable)) {
       return res.status(400).json({
         success: false,
         message: "Driver is not available for new requests",
@@ -884,12 +886,15 @@ export const getDeliveryRequests = async (req, res) => {
     // Find available deliveries
     const deliveries = await Delivery.find({
       status: "created",
+      ...notOnHold(),
       driverId: null, // matches missing too (re-dispatched deliveries)
       ...visibleToDriverFilter(driver._id),
     })
       .populate("customerId", "name rating")
       .sort({ createdAt: -1 })
       .limit(20);
+    // Riders already on a job only see pickups close to their current work.
+    if (stack.busy) deliveries.splice(0, deliveries.length, ...deliveries.filter((d) => stack.isNear(d.pickup)));
 
     // Calculate distance for each delivery
     const deliveriesWithDistance = deliveries
@@ -1026,16 +1031,16 @@ export const acceptDelivery = async (req, res) => {
       return res.status(403).json(commissionStop);
     }
 
-    // One job at a time: finish the current job first.
-    const activeJob = await getActiveJob(driver);
-    if (activeJob) {
+    // Up to RIDER_MAX_ACTIVE_JOBS jobs at once, nearby only; rides can't be combined.
+    const stack = await stackingContext(driver);
+    if (stack.blocked) {
       await session.abortTransaction();
       session.endSession();
-      return res.status(409).json(activeJobBlock(activeJob));
+      return res.status(409).json(capacityBlock(stack.blocked));
     }
 
     // Check if driver is available
-    if (!driver.isOnline || !driver.isAvailable || driver.currentDeliveryId) {
+    if (!driver.isOnline || (!stack.busy && !driver.isAvailable)) {
       await session.abortTransaction();
       session.endSession();
       return res.status(400).json({
@@ -1062,6 +1067,20 @@ export const acceptDelivery = async (req, res) => {
         success: false,
         message: "Delivery is no longer available",
       });
+    }
+
+    // Scheduled deliveries are booked from the marketplace, not accepted here.
+    if (delivery.schedule?.hold) {
+      await session.abortTransaction();
+      session.endSession();
+      return res.status(400).json({ success: false, code: "SCHEDULED_USE_CLAIM", message: "This is a scheduled delivery. Book it from the marketplace (POST /api/deliveries/:id/claim)." });
+    }
+
+    const tooMuch = stack.check("delivery", delivery.pickup);
+    if (tooMuch) {
+      await session.abortTransaction();
+      session.endSession();
+      return res.status(409).json(capacityBlock(tooMuch));
     }
 
     // Priority dispatch: only riders this request was offered to can take it.
@@ -1100,9 +1119,6 @@ export const acceptDelivery = async (req, res) => {
     driver.totalRequests = (driver.totalRequests || 0) + 1;
     driver.acceptedRequests = (driver.acceptedRequests || 0) + 1;
 
-    // Save driver details to delivery
-    await saveDriverDetailsToDelivery(delivery._id, driver);
-
     await Promise.all([delivery.save({ session }), driver.save({ session })]);
     // Link the delivery's payment to this rider (it may still name a rider
     // who accepted and then cancelled).
@@ -1139,6 +1155,9 @@ export const acceptDelivery = async (req, res) => {
 
     await session.commitTransaction();
     session.endSession();
+    // Outside the transaction: writing to the same delivery inside it caused a
+    // write conflict, so this endpoint always failed.
+    await saveDriverDetailsToDelivery(delivery._id, driver).catch((e) => console.error("Save driver details failed:", e.message));
 
     res.status(200).json({
       success: true,
@@ -1227,6 +1246,15 @@ export const startDelivery = async (req, res) => {
         success: false,
         message: `Cannot start delivery from status: ${delivery.status}`,
       });
+    }
+
+    // Pickup code: the sender shows the QR or reads the code.
+    try {
+      await verifyHandover(delivery._id, "pickup", req.body?.code ?? req.body?.otp, { session });
+    } catch (e) {
+      await session.abortTransaction();
+      session.endSession();
+      return handoverErrorResponse(res, e);
     }
 
     // OTP verification (if required for high-value items)
@@ -1370,6 +1398,15 @@ export const completeDelivery = async (req, res) => {
         success: false,
         message: `Cannot complete delivery from status: ${delivery.status}`,
       });
+    }
+
+    // Drop-off code: the recipient shows the QR or reads the code.
+    try {
+      await verifyHandover(delivery._id, "dropoff", req.body?.code ?? req.body?.otp, { session });
+    } catch (e) {
+      await session.abortTransaction();
+      session.endSession();
+      return handoverErrorResponse(res, e);
     }
 
     // OTP verification
@@ -2796,12 +2833,12 @@ export const getNearbyDeliveryRequests = async (req, res) => {
       });
     }
 
-    // One job at a time: a rider on a job can't see new ones.
-    const activeJob = await getActiveJob(driver);
-    if (activeJob) return res.status(409).json(activeJobBlock(activeJob));
+    // Up to RIDER_MAX_ACTIVE_JOBS jobs at once, nearby only; rides can't be combined.
+    const stack = await stackingContext(driver);
+    if (stack.blocked) return res.status(409).json(capacityBlock(stack.blocked));
 
     // Check if driver is available
-    if (!driver.isOnline || !driver.isAvailable || driver.currentDeliveryId) {
+    if (!driver.isOnline || (!stack.busy && !driver.isAvailable)) {
       return res.status(400).json({
         success: false,
         message: "Driver is not available for new requests",
@@ -2829,6 +2866,7 @@ export const getNearbyDeliveryRequests = async (req, res) => {
     // Find available deliveries that don't have a driver yet
     const deliveries = await Delivery.find({
       status: "created",
+      ...notOnHold(),
       driverId: null, // matches missing too (re-dispatched deliveries)
       ...visibleToDriverFilter(driver._id),
     })
@@ -2895,6 +2933,7 @@ export const getNearbyDeliveryRequests = async (req, res) => {
     }
 
     // Sort by distance (closest first)
+    if (stack.busy) nearbyDeliveries.splice(0, nearbyDeliveries.length, ...nearbyDeliveries.filter((d) => stack.isNear(d.pickup)));
     nearbyDeliveries.sort(
       (a, b) => a.distanceFromDriver - b.distanceFromDriver
     );
@@ -2992,5 +3031,32 @@ export const rejectDelivery = async (req, res) => {
       message: "Failed to reject delivery",
       error: process.env.NODE_ENV === "development" ? error.message : undefined,
     });
+  }
+};
+
+/**
+ * @desc    All the rider's current jobs (deliveries, rides, errands, pay-on-delivery)
+ * @route   GET /api/driver/active-jobs
+ * @access  Private (Driver)
+ */
+export const getMyActiveJobs = async (req, res) => {
+  try {
+    const driver = await Driver.findOne({ userId: req.user._id });
+    if (!driver) return res.status(404).json({ success: false, message: "Driver profile not found" });
+    const stack = await stackingContext(driver);
+    res.status(200).json({
+      success: true,
+      data: {
+        jobs: stack.jobs.map((j) => ({ type: j.type, id: j.id, referenceId: j.referenceId, status: j.status })),
+        count: stack.jobs.length,
+        max: maxActiveJobs(),
+        canTakeMore: !stack.blocked,
+        canTakeRides: stack.canTakeRides,
+        stackRadiusKm: stackRadiusKm(),
+      },
+    });
+  } catch (error) {
+    console.error(" Get active jobs error:", error);
+    res.status(500).json({ success: false, message: "Failed to get active jobs" });
   }
 };

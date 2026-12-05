@@ -22,7 +22,8 @@ import { refundRide } from "../payments/ridePayment.service.js";
 import { pendingRefundMessage } from "../payments/refund.service.js";
 import { underCommissionLimitFilter, payableRiderFilter, companyApprovedFilter } from "../payments/commission.service.js";
 import { notPausedFilter, acceptsPickup } from "../rider/schedule.service.js";
-import { busyDriverIds } from "../rider/activeJob.service.js";
+import { filterForStacking } from "../rider/activeJob.service.js";
+import { releaseDueScheduled } from "../delivery/scheduled.service.js";
 
 const num = (v, d) => (Number.isFinite(Number(v)) && v !== "" && v != null ? Number(v) : d);
 
@@ -85,17 +86,17 @@ export const driverCoords = (driver) => {
 };
 
 /** Riders who can take a job right now. Individual riders must be KYC-approved. */
+// Riders with jobs already are included too; filterForStacking (activeJob
+// service) keeps only those with room and close enough, and free riders who
+// are available.
 const eligibleDriverQuery = (vehicleType) => ({
   isOnline: true,
   isActive: true,
-  isAvailable: true,
   isSuspended: { $ne: true },
   approvalStatus: { $ne: "rejected" },
   ...(vehicleType ? { vehicleType } : {}),
   ...underCommissionLimitFilter(),
   $and: [
-    { $or: [{ currentDeliveryId: { $exists: false } }, { currentDeliveryId: null }] },
-    { $or: [{ currentTripId: { $exists: false } }, { currentTripId: null }] },
     { $or: [{ onboardingType: { $ne: "individual" } }, { "kyc.status": "approved" }] },
     payableRiderFilter(),
     companyApprovedFilter(),
@@ -203,16 +204,17 @@ export const scoreDriver = (
 };
 
 /** Eligible riders near the pickup, best first. */
-export const rankDriversForPickup = async (pickup, { excludeDriverIds = [], vehicleType } = {}) => {
+export const rankDriversForPickup = async (pickup, { excludeDriverIds = [], vehicleType, jobType = "delivery" } = {}) => {
   const cfg = dispatchConfig();
   const exclude = new Set(excludeDriverIds.map(String));
-  // One job at a time: skip riders busy with any job (incl. errands and
-  // pay-on-delivery, which don't set currentDeliveryId/currentTripId).
-  for (const id of await busyDriverIds()) exclude.add(id);
-  const drivers = await Driver.find(eligibleDriverQuery(vehicleType))
-    .select("userId location currentLocation lat lng onboardingType kyc.status vehicleType work.onlyPreferredZones work.preferredZones")
+  const candidates = await Driver.find(eligibleDriverQuery(vehicleType))
+    .select("userId location currentLocation lat lng onboardingType kyc.status vehicleType isAvailable work.onlyPreferredZones work.preferredZones")
     .populate("userId", "_id name")
     .lean();
+  // Free riders, plus busy riders with room for one more nearby job (rides: free riders only).
+  const allowed = await filterForStacking(candidates, { type: jobType, pickup });
+  const busy = new Set(allowed.filter((a) => a.busy).map((a) => String(a.driver._id)));
+  const drivers = allowed.map((a) => a.driver);
 
   const nearby = [];
   for (const driver of drivers) {
@@ -229,7 +231,10 @@ export const rankDriversForPickup = async (pickup, { excludeDriverIds = [], vehi
   return nearby
     .map((n) => {
       const h = history.get(String(n.driver._id)) || {};
-      return { ...n, ...scoreDriver({ distanceKm: n.distanceKm, ...h }, cfg) };
+      const scored = { ...n, ...scoreDriver({ distanceKm: n.distanceKm, ...h }, cfg) };
+      // Riders already on a job come after free riders with the same score.
+      if (busy.has(String(n.driver._id))) scored.score = Math.round((scored.score - 0.05) * 1000) / 1000;
+      return { ...scored, busy: busy.has(String(n.driver._id)) };
     })
     .sort((a, b) => b.score - a.score || a.distanceKm - b.distanceKm);
 };
@@ -316,12 +321,14 @@ const KINDS = {
 };
 
 const rankFor = (kind, doc, excludeDriverIds) =>
-  rankDriversForPickup(kind.pickupOf(doc), { excludeDriverIds, vehicleType: kind.vehicleTypeOf(doc) });
+  rankDriversForPickup(kind.pickupOf(doc), { excludeDriverIds, vehicleType: kind.vehicleTypeOf(doc), jobType: kind === KINDS.ride ? "ride" : "delivery" });
 
 const rejectedIds = (doc) => (doc.rejectedByDrivers || []).map((r) => r.driverId);
 
 const start = async (kind, doc, io) => {
   const cfg = dispatchConfig();
+  // Scheduled deliveries wait in the marketplace until their release time.
+  if (doc.schedule?.hold) return { candidateCount: 0, notifiedCount: 0, deferred: true };
   const ranked = await rankFor(kind, doc, rejectedIds(doc));
 
   // Old behaviour: notify everyone nearby at once.
@@ -554,13 +561,18 @@ export const processDispatchQueue = async (io) => {
       ...kind.open,
       ...paidFilter,
       "dispatch.enabled": true,
-      "dispatch.startedAt": null
+      "dispatch.startedAt": null,
+      ...(kind === KINDS.delivery ? { "schedule.hold": { $ne: true } } : {})
     }).limit(50);
     for (const d of waiting) {
       const r = await start(kind, d, io);
       if (r.notifiedCount || r.candidateCount === 0) started++;
     }
   }
+
+  // 1b. Scheduled deliveries that are due: to the rider who booked them, or out to riders.
+  const sched = await releaseDueScheduled({ startDispatch: (d, ioArg) => start(KINDS.delivery, d, ioArg), io });
+  started += sched.dispatched;
 
   // 2. Waves that are due, for both kinds.
   let waves = 0;

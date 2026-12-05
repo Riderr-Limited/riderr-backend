@@ -211,6 +211,36 @@ const deliverySchema = new mongoose.Schema({
   ],
   redispatchCount: { type: Number, default: 0 },
 
+  // Scheduled deliveries (services/delivery/scheduled.service.js). While
+  // hold is true the delivery waits in the rider marketplace; at releaseAt it
+  // is assigned to the rider who claimed it, or sent out to riders.
+  schedule: {
+    scheduledFor: Date,
+    releaseAt: Date,
+    hold: { type: Boolean, default: false },
+    claimedBy: { type: mongoose.Schema.Types.ObjectId, ref: "Driver", default: null },
+    claimedAt: Date,
+    releasedAt: Date,
+    unclaims: [{ _id: false, driverId: { type: mongoose.Schema.Types.ObjectId, ref: "Driver" }, at: Date, reason: String }],
+  },
+
+  // Pickup and drop-off codes (services/delivery/handover.service.js). Codes
+  // are hidden unless selected; the customer reads them via /codes.
+  handover: {
+    pickup: {
+      code: { type: String, select: false },
+      attempts: { type: Number, default: 0 },
+      verifiedAt: Date,
+      lockedAt: Date,
+    },
+    dropoff: {
+      code: { type: String, select: false },
+      attempts: { type: Number, default: 0 },
+      verifiedAt: Date,
+      lockedAt: Date,
+    },
+  },
+
   // Auto-cancel: set when delivery is created with non-cash payment
   paymentExpiresAt: {
     type: Date,
@@ -297,6 +327,7 @@ deliverySchema.index({ createdAt: -1 });
 deliverySchema.index({ 'rejectedByDrivers.driverId': 1 });
 deliverySchema.index({ partnerId: 1, status: 1 });
 deliverySchema.index({ status: 1, "dispatch.enabled": 1, "dispatch.nextWaveAt": 1 });
+deliverySchema.index({ status: 1, "schedule.hold": 1, "schedule.releaseAt": 1 });
 
 // Generate reference ID before saving
 deliverySchema.pre("save", async function () {

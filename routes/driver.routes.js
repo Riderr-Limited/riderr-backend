@@ -5,6 +5,7 @@
  *   description: Driver profile, status, deliveries & earnings
  */
 import express from 'express';
+import { getMyScheduledDeliveries } from '../controllers/delivery.controller.js';
 import multer from 'multer';
 import { UPLOAD_FIELDS as DOC_UPLOAD_FIELDS, MAX_BYTES as DOC_MAX_BYTES } from '../services/rider/documents.service.js';
 import {
@@ -18,6 +19,7 @@ import {
   getDriverEarnings,
   getDriverEarningsHistory,
   getMyDocuments,
+  getMyActiveJobs,
   getDriverStats,
   getDriverDeliveries,
   getDeliveryRequests,
@@ -277,5 +279,7 @@ router.get('/rewards', getRiderRewards);
 router.post('/rewards/withdraw', withdrawRiderRewards);
 router.get('/referral', getRiderReferral);
 router.get('/performance', getRiderPerformance);
+router.get('/active-jobs', getMyActiveJobs);
+router.get('/scheduled', getMyScheduledDeliveries);
 
 export default router;
