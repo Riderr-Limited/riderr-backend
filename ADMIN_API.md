@@ -366,6 +366,9 @@ The company's admins are notified either way.
 `{ delivery, payment, chatMessages, voiceCalls }`.
 
 Useful fields on `delivery`:
+- **`payment.method`:** `checkout` (paid on the Flutterwave page) for new deliveries. **Cash is no longer accepted** for new bookings; older cash deliveries still show `cash`.
+- **`handover.pickup` / `handover.dropoff`:** the pickup and delivery code checks: `attempts`, `verifiedAt`, `lockedAt`. The codes themselves are never shown.
+- **`schedule`:** for scheduled deliveries: `scheduledFor`, `releaseAt` (30 min before), `hold` (true while waiting), `claimedBy` (the rider who booked it), `releasedAt`, `unclaims` (riders who dropped it).
 - **`dispatch.lastRanking`:** the top riders it was offered to, with score, distance, rating and reliability. It shows why each one was chosen.
 - **`driverCancellations`:** riders who accepted and then cancelled.
 - **`redispatchCount`:** how many times it has gone back out to other riders.
@@ -385,11 +388,11 @@ Manual dispatch.
 
 | Error | When |
 |---|---|
-| `400` | Missing `driverId`, rider not active, or rider already on another delivery |
-| `409 RIDER_BUSY` | The rider is on another job (delivery, ride, errand or pay-on-delivery); `activeJob` says which |
+| `400` | Missing `driverId` or rider not active |
+| `409 RIDER_BUSY` | The rider can't take it. `reason`: `JOB_LIMIT_REACHED` (already 3 jobs), `JOB_TOO_FAR` (pickup more than 3 km from their current jobs), or `ACTIVE_JOB` (on a ride; rides can't be combined). `activeJobs` lists their jobs |
 | `400 KYC_REQUIRED` | Individual rider hasn't passed identity checks |
 | `400 BANK_ACCOUNT_REQUIRED` | Individual rider has no verified bank account, so they couldn't be paid |
-| `400 COMMISSION_LIMIT_REACHED` | Rider owes too much cash commission |
+| `400 COMMISSION_LIMIT_REACHED` | Rider owes too much commission |
 | `400 NOT_ASSIGNABLE` | The delivery is picked up, delivered, cancelled, etc. Only `created` or `assigned` deliveries can be assigned |
 | `400 ALREADY_ASSIGNED` | It already has a rider: send `reassign: true` (or it's already that rider) |
 | `404` | Delivery or rider not found |
@@ -405,7 +408,8 @@ For fixing a delivery stuck in the wrong state.
 - **`reason`:** required.
 - **Times:** the matching time (picked up, delivered, completed) is filled in.
 - **Ending a job:** `delivered`, `completed` or `failed` frees the rider.
-- **Cash deliveries:** marking one delivered records Riderr's commission, as when the rider completes it.
+- **Older cash deliveries:** marking one delivered records Riderr's commission, as when the rider completes it.
+- **Locked codes:** when a rider enters 5 wrong pickup or delivery codes, that step locks (`423 CODE_LOCKED`) and the customer is notified. After checking with the customer and rider, move it on here (`picked_up` or `delivered`); this skips the code.
 - **Notifications:** the customer and the rider are notified.
 
 | Error `code` | Meaning |
@@ -471,9 +475,14 @@ Cancelled paid rides go to the refund queue ([9](#9-payments-and-refunds)).
 
 `GET /admin/payments/:paymentId` returns one payment with its full `auditLog`.
 
+**New payment fields:**
+- **`paymentMethod`:** for checkout payments, how the customer actually paid: `card`, `bank_transfer`, `opay` or `ussd` (`checkout` while still unpaid).
+- **`errandId`:** set for errand payments. Their `metadata` has `kind: "errand"`, `itemMoney`, `deliveryFee`, `itemMoneyStatus` (`processing`, `sent`, `failed`: the item money sent to the rider at the start), `unusedRefundId`, and `errandDebtRecorded` (unused money the rider kept beyond their fee, added to their commission owed).
+- **`checkoutRefs`:** extra references used when a checkout page was reopened. Search Flutterwave by these too.
+
 ### Refunds are done by hand
 
-When a paid delivery or ride is cancelled, the payment is marked **refund pending**. Riderr doesn't send the money back automatically. Customers are told it takes up to 3 working days.
+When a paid delivery, ride or errand is cancelled, the payment is marked **refund pending**. Item money a rider didn't spend on an errand is also queued here (a separate entry for the unused amount, reason "Unused item money from errand ..."). Riderr doesn't send the money back automatically. Customers are told it takes up to 3 working days.
 
 **Step 1. `GET /admin/refunds?status=pending|refunded|all&page=`**
 
@@ -526,7 +535,7 @@ This marks the payment (and the delivery or ride) as refunded and notifies the c
 
 ## 10. Commission owed by riders
 
-With cash jobs the rider keeps the whole fare, so Riderr's commission becomes a debt:
+New jobs are all paid in the app, so new debts come only from older cash jobs and from errands where the rider kept more unused item money than their fee. The debt:
 - **Recovered automatically:** it's taken out of the rider's next in-app payout.
 - **Paid by the rider:** riders can also pay it in the app.
 - **Limit:** above ₦5,000 owed (`COMMISSION_OWED_LIMIT`), a rider is taken offline until they pay it down.
@@ -734,7 +743,7 @@ Partner (business API) accounts: create, list, suspend, activate, and regenerate
 | `INVALID_ID` | 400 | Any URL with an ID |
 | `INVALID_STATUS`, `USE_CANCEL_ENDPOINT`, `REASON_REQUIRED`, `NO_RIDER`, `DELIVERY_CANCELLED` | 400 | Delivery status |
 | `NOT_ASSIGNABLE`, `ALREADY_ASSIGNED`, `KYC_REQUIRED`, `BANK_ACCOUNT_REQUIRED`, `COMMISSION_LIMIT_REACHED` | 400 | Assign rider |
-| `RIDER_BUSY` | 409 | Assigning any job to a rider who's on one |
+| `RIDER_BUSY` | 409 | Assigning a job to a rider who is full (3 jobs), on a ride, or too far away; `reason` says which |
 | `CANCEL_FIRST` | 400 | Delete delivery |
 | `PAYOUT_IN_PROGRESS` | 409 | Payout retry (needs `confirmedNotSent`) |
 | `INVALID_INCENTIVE` | 400 | Create or edit a bonus programme |

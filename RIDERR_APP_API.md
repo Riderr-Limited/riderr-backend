@@ -300,14 +300,15 @@ The best riders near a pickup are offered each job first, in **waves**:
 
 | Wave | Who | When |
 |---|---|---|
-| 1 | Top 3 riders | Immediately (card and transfer jobs: once the customer has paid) |
+| 1 | Top 3 riders | As soon as the customer has paid (every job is paid in the app first) |
 | 2 | Next 5 | After 30 s with no accept, or as soon as all of wave 1 decline |
 | Final | Every eligible rider nearby, including riders who come online later | After another 30 s |
 
 **How riders are ranked:** customer rating (weighted by how many reviews they have), distance (within 10 km), and reliability (jobs completed versus jobs cancelled or failed). [Performance](#14-performance-and-ratings) shows the rider these numbers.
 
 **Who is never offered jobs:**
-- Riders who are offline, busy, or on a break.
+- Riders who are offline or on a break.
+- Riders already carrying 3 jobs, on a ride, or whose other jobs are more than 3 km from this pickup ([details](DRIVER_API.md#several-jobs-at-once-up-to-3)).
 - Riders outside their [preferred zones](#put-driverzones), if they limited themselves to them.
 - Individual riders without approved KYC or a bank account.
 - Riders over the commission limit.
@@ -324,6 +325,10 @@ The best riders near a pickup are offered each job first, in **waves**:
 
 Accepting a job that hasn't been offered to this rider yet returns `403 NOT_OFFERED_YET`.
 
+**Several jobs at once:** a rider can carry up to 3 deliveries or errands with pickups within 3 km of each other; rides can't be combined. `GET /driver/active-jobs` returns `{ jobs, count, max, canTakeMore, canTakeRides, stackRadiusKm }`. Full: `409 JOB_LIMIT_REACHED`; too far: `409 JOB_TOO_FAR`; ride mixing: `409 ACTIVE_JOB`. Full details: [DRIVER_API.md](DRIVER_API.md#several-jobs-at-once-up-to-3).
+
+**Scheduled deliveries** are booked from the marketplace: `GET /deliveries/marketplace?lat=&lng=`, `POST /deliveries/:deliveryId/claim`, `POST /deliveries/:deliveryId/unclaim`, `GET /driver/scheduled` ([details](DRIVER_API.md#scheduled-deliveries-marketplace)).
+
 ---
 
 ## 7. Delivery jobs
@@ -332,16 +337,16 @@ Accepting a job that hasn't been offered to this rider yet returns `403 NOT_OFFE
 |---|---|---|
 | Accept | `POST /deliveries/:deliveryId/accept` | `403 NOT_OFFERED_YET`; `400` if another rider already took it. Also needs KYC, a bank account, and being under the commission limit |
 | Decline | `POST /deliveries/:deliveryId/reject` `{ "reason": "Too far" }` | Only open requests (`NOT_OPEN` otherwise). Declining doesn't count as a cancellation |
-| Picked up | `POST /deliveries/:deliveryId/start` | |
-| Delivered | `POST /deliveries/:deliveryId/complete` | For cash jobs, this records that the rider collected the fare |
+| Picked up | `POST /deliveries/:deliveryId/start { "code" }` | The sender's pickup code: the 6 digits or the scanned QR text. `CODE_REQUIRED`, `CODE_INVALID` (`attemptsLeft`), `423 CODE_LOCKED` after 5 wrong tries |
+| Delivered | `POST /deliveries/:deliveryId/complete { "code" }` | The recipient's delivery code, same rules ([details](DRIVER_API.md#pickup-and-delivery-codes-qr-or-6-digits)) |
 | Current job | `GET /deliveries/driver/active` | |
 | History | `GET /deliveries/driver/my-deliveries` | |
 | Details | `GET /deliveries/:deliveryId` | Only the customer, the assigned rider, the company and admins can see it |
 | Need help | `POST /rescue/deliveries/:deliveryId/request-help` `{ "reason", "details", "currentLat", "currentLng" }` | Breakdown or accident after pickup: another rider is sent |
 
-**Payment:**
-- **Card or transfer:** the customer pays before the job is offered. When the customer confirms the delivery, the rider's share is sent to their bank automatically ([9](#9-getting-paid-cash-and-commission)).
-- **Cash:** the rider collects the fare at drop-off.
+**Payment:** every delivery is paid in the app before it's offered (no cash on delivery). When the customer confirms the delivery, the rider's share is sent to their bank automatically ([9](#9-getting-paid-cash-and-commission)).
+
+**Errands:** the item money is sent to the rider when they start the errand, and the fee after the customer confirms ([details](DRIVER_API.md#13-errands-and-pay-on-delivery-jobs)).
 
 ### Rider cancels: `POST /deliveries/:deliveryId/cancel` `{ "reason": "Bike broke down" }`
 
@@ -357,7 +362,7 @@ Each cancellation lowers the rider's reliability score, so they're offered jobs 
 
 ## 8. Ride jobs
 
-Rides are paid in the app before they're offered (cash rides only if Riderr turns them on).
+Rides are paid in the app before they're offered.
 
 | Step | Endpoint | Notes |
 |---|---|---|
@@ -384,7 +389,7 @@ Rides are paid in the app before they're offered (cash rides only if Riderr turn
 - **Nothing to withdraw:** the money arrives on its own.
 - **Failed payouts:** Riderr retries them. Payouts waiting for a bank account are sent when the rider adds one.
 
-**Cash jobs:**
+**Older cash jobs** (new deliveries are all paid in the app):
 - **The fare:** the rider keeps the whole fare.
 - **Commission:** Riderr's commission on it becomes a debt (`commission.owed`).
 - **Recovery:** the debt is taken out of the rider's **next in-app payout** automatically. The rider can also pay it in the app.
@@ -909,21 +914,93 @@ The rider also gets KYC updates (a guarantor confirmed, declined or failed; appr
 
 # Part 2: Customer app changes
 
+### Paying: the checkout page (card, bank transfer, OPay, USSD)
+
+**There is no cash on delivery.** Every delivery, ride and errand is paid in the app before it's sent to riders.
+
+`POST /payments/checkout`
+```json
+{ "deliveryId": "6b0e..." }                 // or "rideId" or "errandId" (exactly one)
+{ "deliveryId": "6b0e...", "redirectUrl": "riderr://payment-done" }   // optional
+```
+Response:
+```json
+{ "success": true, "data": {
+    "link": "https://checkout.flutterwave.com/v3/hosted/pay/...",
+    "reference": "RIDERR-1796457020480-C12E9217",
+    "amount": 2100, "currency": "NGN",
+    "channels": ["card", "banktransfer", "opay", "ussd"],
+    "expiresAt": "2026-12-05T10:15:00.000Z" } }
+```
+- **Open `link`** in a webview (Flutter: `webview_flutter` or `flutter_inappwebview`) or the browser. The customer picks card, bank transfer, OPay or USSD on that page. OPay opens the OPay app or a USSD/QR step from there.
+- **`redirectUrl`** is where the page goes afterwards. Only `https://riderr.ng/...`, `riderr://...`, `exp://...` and `http://localhost...` are accepted; anything else is ignored and the default is used. In a webview, close it when the URL starts with your `redirectUrl`.
+- **Then check the result** with `GET /payments/status/:reference` (poll every few seconds for up to a minute). Don't trust the redirect alone: the payment counts once Riderr's webhook has confirmed it. `paymentMethod` then shows how they paid: `card`, `bank_transfer`, `opay` or `ussd`.
+- **Calling it again** (the customer closed the page) gives a fresh link for the same payment.
+- **Time limit:** an unpaid delivery is cancelled after **15 minutes** (`expiresAt`).
+- **Errors:** `JOB_REQUIRED` (send one ID), `NO_PAYMENT` / `404` (not this customer's booking), `JOB_CANCELLED`, `ALREADY_PAID`, `503 CHECKOUT_UNAVAILABLE` (try again).
+- The older card and transfer endpoints (`/payments/charge-card`, `/payments/initiate-bank-transfer`) still work, but the checkout page is the one to use.
+
 ### Deliveries
 
 | Step | Endpoint | Notes |
 |---|---|---|
 | Fare | `POST /deliveries/calculate-fare { pickupLat, pickupLng, dropoffLat, dropoffLng, itemType?, itemWeight? }` | |
-| Create | `POST /deliveries/request` | `{ pickupAddress, pickupLat, pickupLng, dropoffAddress, dropoffLat, dropoffLng, recipientName, recipientPhone, itemType, itemDescription?, paymentMethod: "cash" \| "card" \| "transfer" }`. Card and transfer return `payment.reference` |
-| Pay by card | `POST /payments/charge-card { reference, cardDetails }`, then `/payments/submit-otp` or `/payments/submit-pin` if asked | Unpaid card and transfer deliveries are cancelled after 5 minutes |
-| Pay by transfer | `POST /payments/initiate-bank-transfer { deliveryId }` | Returns an account to pay into. If none can be created: `503 TRANSFER_UNAVAILABLE`, ask them to pay by card |
-| Check payment | `GET /payments/status/:reference` or `GET /payments/verify/:reference` | A short payment returns `400 AMOUNT_MISMATCH` (contact support) |
+| Book | `POST /deliveries/request` | `{ pickupAddress, pickupLat, pickupLng, dropoffAddress, dropoffLat, dropoffLng, recipientName, recipientPhone, itemType, itemDescription?, scheduledFor? }`. Leave out `paymentMethod` (or send `"checkout"`). `"cash"` is refused with `400 CASH_NOT_ACCEPTED`. Response has `nextAction: "open_checkout"` and the delivery ID |
+| Pay | `POST /payments/checkout { deliveryId }` | See above. The delivery goes to riders as soon as it's paid |
+| Codes | `GET /deliveries/:deliveryId/codes` | The pickup and delivery codes ([below](#pickup-and-delivery-codes)) |
 | Track | `GET /deliveries/:deliveryId/track`, `GET /deliveries/customer/active` | |
-| Confirm received | `POST /payments/complete-and-settle/:deliveryId { "verified": true, "review": "optional text" }` | This releases the rider's payout. If the payout fails, the response is still a success, with `settlement.success: false` ("will be completed shortly") |
+| Confirm received | `POST /payments/complete-and-settle/:deliveryId { "verified": true, "review": "optional text" }` | This releases the rider's payout |
 | Rate | `POST /deliveries/:deliveryId/rate { rating: 1-5, review? }` | |
 | Cancel | `POST /deliveries/:deliveryId/cancel { reason }` | Free before a rider accepts; 10% fee after a rider is assigned; 20% after pickup. Refunds are paid by the Riderr team, and the response says when |
 
 **Rider cancellations:** the customer gets "Finding you another rider" (`delivery:redispatched`), and pays nothing extra. After 3 rider cancellations the delivery is cancelled with a full refund (`delivery:cancelled`).
+
+### Pickup and delivery codes
+
+Every delivery has **two codes**, each shown as a **QR code and 6 digits**. The rider must scan or type them, so the item can't be marked picked up or delivered without the sender and recipient.
+
+`GET /deliveries/:deliveryId/codes` (the customer who booked it only):
+```json
+{ "success": true, "data": {
+    "deliveryId": "6b0e...", "referenceId": "RID-123",
+    "pickup":  { "code": "482913", "qr": "RIDERR|6b0e...|P|482913", "verified": false, "verifiedAt": null, "locked": false,
+                 "who": "Give this to the rider when they collect the item" },
+    "dropoff": { "code": "730146", "qr": "RIDERR|6b0e...|D|730146", "verified": false, "verifiedAt": null, "locked": false,
+                 "who": "The recipient gives this to the rider when the item arrives" } } }
+```
+- **Draw the QR from `qr`** (Flutter: `qr_flutter`), and show `code` under it.
+- **Pickup code:** shown to the sender (the customer, or whoever hands over the item).
+- **Delivery code:** the customer shares it with the recipient (add a Share button: WhatsApp/SMS with the 6 digits).
+- **Locked:** after 5 wrong tries the step locks and the customer gets a `handover_locked` notification. Riderr support can then move the delivery on.
+
+### Scheduling a delivery
+
+Add `scheduledFor` (ISO date and time) when booking, 30 minutes to 7 days ahead (`400 INVALID_SCHEDULE_TIME` otherwise):
+```json
+{ "...": "same fields as a normal booking", "scheduledFor": "2026-12-06T09:00:00+01:00" }
+```
+- **Pay straight away** with the checkout page, like any delivery.
+- **Before the time:** it's shown to riders in a marketplace, and one of them may book it. The customer gets `scheduled_claimed` ("a rider will pick up your scheduled delivery"), or `scheduled_unclaimed` if that rider drops it.
+- **30 minutes before:** it goes to the booked rider, or to nearby riders if nobody booked it (`scheduled_assigned` when a rider is on the way). From then on it's a normal delivery.
+- **Cancel** works as for any delivery (free until a rider is assigned).
+- `POST /deliveries/:deliveryId/retry-search` isn't used for scheduled deliveries (`SCHEDULED`).
+
+### Errands (buy something and bring it)
+
+The customer pays **item money + errand fee** in the app up front. The fee is worked out by Riderr from the distance (any `serviceFee` sent is ignored).
+
+| Step | Endpoint | Notes |
+|---|---|---|
+| Create | `POST /errands` | `{ errandType: "PURCHASE" \| ..., description, pickupAddress, pickupLat, pickupLng, destinationAddress, destinationLat, destinationLng, spendingLimit, companyId, ... }`. `spendingLimit` is the item money. Response `payment: { reference, total, itemMoney, deliveryFee, currency, checkout }` |
+| Pay | `POST /payments/checkout { errandId }` | The errand can be assigned to a rider only once paid (`PAYMENT_REQUIRED`) |
+| Payment | `GET /errands/:errandId/payment` | `{ status, total, itemMoney, deliveryFee, itemMoneyStatus, payoutStatus, refund }` |
+| Confirm done | `PATCH /errands/:errandId/confirm-completion` | Response `settlement: { spent, itemMoneySent, paidToRider, refundToCustomer }` |
+| Cancel | `PATCH /errands/:errandId/cancel { reason }` | Before the rider starts: full refund (response `refund: { refundPending: true, amount }`) |
+
+**Where the money goes:**
+1. **When the rider starts,** only the **item money** is sent to them, so they can buy.
+2. **When the customer confirms,** the rider gets the **errand fee**.
+3. **Item money the rider didn't spend** is refunded to the customer (by the Riderr team, as with other refunds).
 
 ### Rides
 
@@ -931,7 +1008,7 @@ The rider also gets KYC updates (a guarantor confirmed, declined or failed; appr
 |---|---|---|
 | Quote | `POST /rides/quote { pickupLat, pickupLng, dropoffLat, dropoffLng, vehicleType? }` | Road distance, time, and a fare per vehicle type |
 | Book | `POST /rides { pickupLat, pickupLng, pickupAddress, dropoffLat, dropoffLng, dropoffAddress, vehicleType, customerName, customerPhone, paymentMethod: "card" \| "bank_transfer", expectedFare }` | `expectedFare` is the quoted fare. If the price moved by more than ₦50: `FARE_CHANGED`, quote again. Returns `payment.reference` |
-| Pay | Card: `/payments/charge-card` as above. Transfer: `POST /payments/initiate-bank-transfer { rideId }` | The ride is offered to riders once paid. Unpaid rides are cancelled after 10 minutes |
+| Pay | `POST /payments/checkout { rideId }` (card, transfer, OPay, USSD) | The ride is offered to riders once paid. Unpaid rides are cancelled after 10 minutes |
 | Updates | Sockets: `ride:accepted`, `ride:no_driver`, `ride:redispatched`, `ride:cancelled` | No rider within 5 minutes: cancelled and fully refunded |
 | Cancel | `POST /rides/:rideId/cancel { reason }` | Free before a rider accepts; ₦200 fee after. Can't cancel once the trip has started (`TRIP_IN_PROGRESS`) |
 | Rate | `POST /rides/:rideId/rate { rating: 1-5, feedback? }` | Once, after completion |
@@ -964,7 +1041,7 @@ All need an admin token.
 |---|---|
 | `GET /admin/refunds?status=pending\|refunded\|all` | Refunds to pay back, oldest first, with the customer's name and phone, the amount, the fee kept and the transaction reference |
 | `POST /admin/refunds/:paymentId/complete` | `{ "reference", "note" }`. Record a refund you paid. Marks it refunded and notifies the customer. It can't be recorded twice |
-| `GET /admin/commissions` | Riders who owe cash commission, most first, with the total |
+| `GET /admin/commissions` | Riders who owe commission (older cash jobs, unused errand money kept), most first, with the total |
 | `GET /admin/commissions/:driverId` | One rider's breakdown |
 | `POST /admin/commissions/:driverId/settle` | `{ "amount", "note" }`. Record commission the rider paid you directly |
 | `GET /admin/payouts?status=failed\|processing` | Payouts that need attention |

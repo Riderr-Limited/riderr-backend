@@ -403,7 +403,7 @@ Jobs are offered to the best-placed riders first, in **waves**:
 
 | Wave | Who | When |
 |---|---|---|
-| 1 | Top 3 riders | At once (card and transfer jobs: once the customer has paid) |
+| 1 | Top 3 riders | As soon as the customer has paid (every job is paid in the app first) |
 | 2 | Next 5 | After 30 s without an accept, or as soon as wave 1 all decline |
 | Final | Everyone eligible nearby | 30 s later |
 
@@ -413,25 +413,39 @@ Jobs are offered to the best-placed riders first, in **waves**:
 - **Reliability:** jobs completed versus jobs the rider cancelled or failed.
 
 **Never offered jobs:**
-- Riders who are offline, busy or on a break.
+- Riders who are offline or on a break.
+- Riders who are already carrying 3 jobs, are on a ride, or whose other jobs are more than 3 km from this pickup ([below](#several-jobs-at-once-up-to-3)).
 - Riders outside their preferred zones, if they limited themselves to those.
 - Individual riders without approved identity checks or a bank account.
 - Riders over the commission limit.
 - Unapproved self-registered company riders.
 - For rides, riders whose vehicle type doesn't match.
 
-### One job at a time
+### Several jobs at once (up to 3)
 
-A rider with an active job (delivery, ride, errand or pay-on-delivery) **stays online so the customer can track them, but can't see, be offered or accept another job** until it's finished.
+A rider can carry **up to 3 deliveries or errands at the same time**, as long as each new pickup is **within 3 km** of the rider or of one of their current jobs. **Rides can't be combined**: a rider on a ride can't take anything else, and a rider carrying parcels can't take a ride.
 
-- **Job lists and accepts** return `409 ACTIVE_JOB`:
+The rider **stays online the whole time** so customers can track them. Riders with room for more are offered nearby jobs after riders with no job.
+
+- **`GET /driver/active-jobs`** tells the app what the rider is carrying and whether they can take more:
   ```json
-  { "success": false, "code": "ACTIVE_JOB", "message": "Finish your current delivery before taking another job.", "activeJob": { "type": "delivery", "id": "6b0e...", "referenceId": "RID-123", "status": "picked_up" } }
+  { "success": true, "data": {
+      "jobs": [{ "type": "delivery", "id": "6b0e...", "referenceId": "RID-123", "status": "picked_up" }],
+      "count": 1, "max": 3, "canTakeMore": true, "canTakeRides": false, "stackRadiusKm": 3 } }
   ```
-  Open the current job's screen using `activeJob` (`type` is `delivery`, `ride`, `errand` or `pod`), and stop polling the job lists until it's done.
-- **Going online** still works. The response has `isAvailable: false` and `activeJob`.
-- **`POST /driver/availability { "isAvailable": true }`** is refused with `ACTIVE_JOB`.
-- **Keep sending `POST /driver/location`** during the job. It's accepted even if the rider went offline.
+- **Job lists** only show pickups within 3 km of the rider's current jobs. When the rider is full, or on a ride, the lists and accepts return `409`:
+  ```json
+  { "success": false, "code": "JOB_LIMIT_REACHED", "message": "You can't take this job: you already have 3 jobs, the most at once is 3.",
+    "activeJob": { "type": "delivery", "id": "6b0e...", "referenceId": "RID-123", "status": "picked_up" }, "activeJobs": [ ... ] }
+  ```
+  | Code | Meaning |
+  |---|---|
+  | `JOB_LIMIT_REACHED` | Already carrying 3 jobs. Finish one first |
+  | `JOB_TOO_FAR` | This pickup is more than 3 km from the rider and their current jobs |
+  | `ACTIVE_JOB` | Rides can't be combined: the rider is on a ride, or has deliveries and tried to take a ride |
+- **Going online** still works. The response has `activeJob` (the first current job).
+- **`POST /driver/availability { "isAvailable": true }`** returns `ACTIVE_JOB` while the rider has jobs. The app doesn't need it: riders with room are offered nearby jobs anyway.
+- **Keep sending `POST /driver/location`** during jobs. It's accepted even if the rider went offline.
 
 **New offers arrive as:**
 - a push notification (`subType: "delivery_request"`);
@@ -442,27 +456,71 @@ A rider with an active job (delivery, ride, errand or pay-on-delivery) **stays o
 | `GET /deliveries/driver/nearby?lat=&lng=` | Delivery requests offered to this rider |
 | `GET /rides/driver/nearby?lat=&lng=` | Ride requests offered to this rider, nearest first |
 
-Both lists return the same `403` codes as going online when the rider can't work yet. The delivery list returns `400 NOT_AVAILABLE` when the rider is offline or busy. **Only poll these once `canWork` is true and the rider is online.**
+Both lists return the same `403` codes as going online when the rider can't work yet. The delivery list returns `400 NOT_AVAILABLE` when the rider is offline. **Only poll these once `canWork` is true and the rider is online.**
+
+Scheduled deliveries are not in these lists: they're in the [marketplace](#scheduled-deliveries-marketplace).
 
 ---
 
 ## 11. Delivery jobs
 
+Every delivery is **paid in the app before it reaches riders** (no cash on delivery).
+
 | Step | Endpoint | Notes |
 |---|---|---|
-| Accept | `POST /deliveries/:deliveryId/accept` | `403 NOT_OFFERED_YET` (not in this rider's wave yet); `400` if someone else took it |
+| Accept | `POST /deliveries/:deliveryId/accept` | `403 NOT_OFFERED_YET` (not in this rider's wave yet); `400` if someone else took it; `409 JOB_LIMIT_REACHED` / `JOB_TOO_FAR` / `ACTIVE_JOB` ([10](#several-jobs-at-once-up-to-3)); `400 SCHEDULED_USE_CLAIM` for a scheduled delivery |
 | Decline | `POST /deliveries/:deliveryId/reject { "reason": "Too far" }` | Open requests only (`NOT_OPEN`). Declining is not a cancellation |
-| Picked up | `POST /deliveries/:deliveryId/start` | |
-| Delivered | `POST /deliveries/:deliveryId/complete` | Cash jobs: the rider has collected the fare |
-| Current job | `GET /deliveries/driver/active` (or `GET /driver/current-delivery`) | |
+| Picked up | `POST /deliveries/:deliveryId/start { "code": "482913" }` | **The sender's pickup code** (see below) |
+| Delivered | `POST /deliveries/:deliveryId/complete { "code": "730146" }` | **The recipient's delivery code** |
+| Current jobs | `GET /driver/active-jobs` (all), `GET /deliveries/driver/active` | |
 | History | `GET /deliveries/driver/my-deliveries` (or `GET /driver/deliveries`) | |
-| Details | `GET /deliveries/:deliveryId` | Pickup, drop-off, recipient, item, fare, payment |
+| Details | `GET /deliveries/:deliveryId` | Pickup, drop-off, recipient, item, fare, payment. The codes are never included |
 
-The older paths `POST /driver/deliveries/accept|start|complete|reject/:deliveryId` still work.
+The older paths `POST /driver/deliveries/accept|start|complete|reject/:deliveryId` still work, and check the codes too.
 
-**When the rider gets paid:**
-- **Card or transfer jobs:** the customer paid in advance. When the customer confirms receipt, the rider's share is sent to their bank automatically.
-- **Cash jobs:** the rider collects the fare at drop-off.
+### Pickup and delivery codes (QR or 6 digits)
+
+Each delivery has two codes. The customer sees both in their app; the rider never does.
+
+| Stage | Who gives it to the rider | Endpoint |
+|---|---|---|
+| Pickup | The sender | `POST /deliveries/:deliveryId/start` |
+| Drop-off | The recipient | `POST /deliveries/:deliveryId/complete` |
+
+- **Scan or type.** Send `code` with either the 6 digits (`"482913"`) or the **scanned QR text** as it is (`"RIDERR|<deliveryId>|P|482913"`). The server reads both. `otp` is accepted as another name for `code`.
+- **Wrong stage or delivery:** a drop-off QR at pickup, or another delivery's QR, counts as a wrong code.
+- **Errors:**
+  | Code | HTTP | Meaning |
+  |---|---|---|
+  | `CODE_REQUIRED` | 400 | No code sent. Show the scanner / keypad |
+  | `CODE_INVALID` | 400 | Wrong code. `attemptsLeft` says how many tries remain |
+  | `CODE_LOCKED` | 423 | 5 wrong tries: this step is locked, and the customer is told. The rider contacts support; Riderr staff can move the delivery on |
+- Deliveries booked before codes existed don't ask for one.
+
+**When the rider gets paid:** the customer paid before the job was offered. When the customer confirms receipt, the rider's share is sent to their bank automatically.
+
+### Scheduled deliveries (marketplace)
+
+Customers can book a delivery for later (30 minutes to 7 days ahead). Paid scheduled deliveries wait in the **marketplace**, where riders can book them in advance.
+
+| Endpoint | Use |
+|---|---|
+| `GET /deliveries/marketplace?lat=&lng=&radiusKm=15` | Paid, unclaimed scheduled deliveries near the rider, soonest first |
+| `POST /deliveries/:deliveryId/claim` | Book it. The customer is told a rider is booked |
+| `POST /deliveries/:deliveryId/unclaim { "reason" }` | Drop it (before its release time). It goes back to the marketplace and the customer is told |
+| `GET /driver/scheduled` | The rider's booked scheduled deliveries, with `releaseAt` |
+
+Marketplace item:
+```json
+{ "deliveryId": "6b0e...", "referenceId": "RID-123", "scheduledFor": "2026-12-06T09:00:00.000Z",
+  "pickup": { "address": "Zoo Rd, Kano", "lat": 12.0, "lng": 8.5 }, "dropoff": { "address": "Bompai", "lat": 12.05, "lng": 8.52 },
+  "item": { "type": "parcel", "description": "Shoes" }, "fare": 2100, "distanceFromYouKm": 1.2 }
+```
+
+- **Release:** 30 minutes before the pickup time the delivery is **assigned to the rider who claimed it** (they get a push: "Scheduled delivery starting"), and it then works like any delivery. If that rider can't take it then (offline, full, too far), or nobody claimed it, it goes out to nearby riders as normal.
+- **A claim doesn't use one of the 3 job slots** until it's released.
+- **Limits:** up to 5 claims per rider (`CLAIM_LIMIT_REACHED`).
+- **Errors:** `ALREADY_CLAIMED` (409, someone else booked it), `NOT_CLAIMABLE` (no longer in the marketplace), `NOT_CLAIMED` (unclaim of a delivery that isn't yours), `SCHEDULED_USE_CLAIM` (normal accept on a scheduled delivery).
 
 ### Rider cancels: `POST /deliveries/:deliveryId/cancel { "reason": "Bike broke down" }`
 
@@ -498,16 +556,20 @@ Rides are paid in the app before they're offered.
 
 ## 13. Errands and pay-on-delivery jobs
 
-**Errands** (buy and deliver something for a customer). The rider's steps:
+**Errands** (buy and deliver something for a customer). The customer pays everything in the app up front: **item money** (what the rider may spend) **plus the errand fee**. Errands reach riders only once paid.
 
-| Step | Endpoint | Body |
+| Step | Endpoint | Body / response |
 |---|---|---|
-| Accept | `PATCH /errands/:errandId/accept` | |
-| Start | `PATCH /errands/:errandId/start` | |
+| Accept | `PATCH /errands/:errandId/accept` | `400 PAYMENT_REQUIRED` if the customer hasn't paid |
+| Start | `PATCH /errands/:errandId/start` | **The item money is sent to the rider's bank now** (a company rider's goes to their company). Response `itemMoney: { "status": "sent", "amount": 5000, "to": "driver" }` |
+| Item money didn't arrive | `POST /errands/:errandId/item-money` | Retry if `itemMoney.status` was `failed`. Never sent twice |
 | At pickup | `PATCH /errands/:errandId/at-pickup` | |
-| Record spending | `POST /errands/:errandId/expense` | `{ "actualSpend": 4500, "receiptUrl": "https://...", "note": "..." }` |
+| Record spending | `POST /errands/:errandId/expense` | `{ "actualSpend": 4500, "receiptUrl": "https://...", "note": "..." }`. Can't be more than the item money (`OVER_BUDGET`) |
 | Done | `PATCH /errands/:errandId/complete` | `{ "completionProof": "...", "note": "..." }` |
+| Payment | `GET /errands/:errandId/payment` | `{ total, itemMoney, deliveryFee, itemMoneyStatus, payoutStatus, refund }` |
 | List and details | `GET /errands`, `GET /errands/:errandId` | |
+
+**The fee is paid after the customer confirms the errand is done:** the rider gets the errand fee minus Riderr's commission, **minus any item money they didn't spend** (that's refunded to the customer). If the unused item money is more than the fee, nothing is sent and the difference is added to what the rider owes Riderr ([section 15](#15-getting-paid-cash-and-commission)).
 
 **Pay-on-delivery** (the customer pays for the product at the door):
 
@@ -537,13 +599,15 @@ Rides are paid in the app before they're offered.
 
 ## 15. Getting paid, cash and commission
 
-**In-app jobs (card or transfer):**
+All new jobs are paid in the app (card, bank transfer, OPay or USSD); there is no cash on delivery.
+
+**In-app jobs:**
 - **Payout:** Riderr keeps its commission, and the rest is **sent to the bank automatically**. For rides, that happens when the trip completes; for deliveries, when the customer confirms.
 - **Where it goes:** individual riders are paid to their own account; company riders' earnings go to the company.
 - **Nothing to withdraw:** the money arrives on its own.
 - **Failed payouts:** Riderr retries them.
 
-**Cash jobs:**
+**Older cash jobs** (and any amount a rider owes, such as unused errand money kept):
 - **The fare:** the rider keeps the whole fare.
 - **Commission:** Riderr's commission becomes a debt.
 - **Recovery:** the debt is taken out of the rider's **next in-app payout** automatically, or the rider can pay it in the app.
@@ -709,7 +773,16 @@ There are also pushes for:
 | `COMPANY_APPROVAL_REQUIRED` | 403 | online, jobs | Wait for the company to approve |
 | `BANK_ACCOUNT_REQUIRED` | 403/400 | online, jobs, withdraw | Add a bank account |
 | `COMMISSION_LIMIT_REACHED` | 403 | online, jobs | Pay the commission owed |
-| `ACTIVE_JOB` | 409 | job lists, accept, availability | Open the current job (`activeJob`) and finish it first |
+| `ACTIVE_JOB` | 409 | job lists, accept | Rides can't be combined with other jobs. Finish the current one (`activeJob`) |
+| `JOB_LIMIT_REACHED` | 409 | job lists, accept | Already carrying 3 jobs |
+| `JOB_TOO_FAR` | 409 | accept | Pickup more than 3 km from the rider's current jobs |
+| `CODE_REQUIRED`, `CODE_INVALID` | 400 | start, complete delivery | Scan or type the sender's / recipient's code ([11](#pickup-and-delivery-codes-qr-or-6-digits)) |
+| `CODE_LOCKED` | 423 | start, complete delivery | Too many wrong codes. Contact support |
+| `SCHEDULED_USE_CLAIM` | 400 | accept | Scheduled delivery: claim it from the marketplace |
+| `ALREADY_CLAIMED`, `CLAIM_LIMIT_REACHED` | 409 | claim | Taken by someone else / 5 claims already |
+| `NOT_CLAIMABLE`, `NOT_CLAIMED` | 400/404 | claim, unclaim | No longer in the marketplace / not yours |
+| `PAYMENT_REQUIRED` | 400 | accept errand | The customer hasn't paid yet |
+| `OVER_BUDGET` | 400 | errand expense | Spend can't be more than the item money paid |
 | `NOT_AVAILABLE` | 400 | delivery list | Go online |
 | `CONSENT_REQUIRED`, `INVALID_NIN`, `NIN_NOT_FOUND`, `NIN_NAME_MISMATCH` | 400 | NIN | See [5.1](#51-nin) |
 | `NIN_IN_USE` | 409 | NIN | |
@@ -748,3 +821,5 @@ There are also pushes for:
 - **Vehicle step:** check `checks.vehicle.missing` to show which photo is still needed.
 - **On `403` codes:** route to the matching screen ([section 23](#23-error-codes)) rather than showing a generic error.
 - **Withdraw and pay buttons:** disable them while the request runs.
+- **Pickup and drop-off:** open a QR scanner with a "type the code" fallback, and send whatever was scanned as `code`.
+- **Several jobs:** after each accept and each finished job, refresh `GET /driver/active-jobs` and show all current jobs.
