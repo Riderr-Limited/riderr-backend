@@ -1050,10 +1050,40 @@ export const initiateBankTransfer = async (req, res) => {
         });
       }
 
+      if (delivery.status === "cancelled") {
+        return res.status(400).json({ success: false, code: "JOB_CANCELLED", message: "This delivery was cancelled. Book again." });
+      }
+      if (delivery.payment?.status === "paid") {
+        return res.status(400).json({ success: false, code: "ALREADY_PAID", message: "This delivery is already paid" });
+      }
+
       amount = delivery.fare.totalFare;
       platformFee = Math.round((amount * PLATFORM_FEE_PCT) / 100);
       companyAmount = amount - platformFee;
     }
+
+    // The booking already made a pending payment: add the transfer to it
+    // instead of creating a second one.
+    const existingPayment = await Payment.findOne({
+      ...(ride ? { rideId: ride._id } : { deliveryId: delivery._id }),
+      status: { $in: ["pending", "processing"] },
+      purpose: { $ne: "commission" },
+    }).sort({ createdAt: -1 });
+    if (existingPayment?.metadata?.bankTransferDetails) {
+      return res.status(200).json({
+        success: true,
+        message: "Bank transfer details",
+        data: {
+          paymentId: existingPayment._id,
+          reference: existingPayment.paystackReference,
+          amount: existingPayment.amount,
+          bankDetails: existingPayment.metadata.bankTransferDetails,
+          transferType: existingPayment.metadata.transferType,
+          polling: { url: `/api/payments/status/${existingPayment.paystackReference}`, intervalSeconds: 5, timeoutMinutes: 30 },
+        },
+      });
+    }
+    if (existingPayment) amount = existingPayment.amount;
 
     const reference = `RIDERR-${Date.now()}-${crypto.randomBytes(4).toString("hex").toUpperCase()}`;
 
@@ -1090,13 +1120,15 @@ export const initiateBankTransfer = async (req, res) => {
         throw new Error(vaResult.message || "Virtual account unavailable");
       }
     } catch (vaError) {
-      console.warn(" Virtual account failed, using manual method:", vaError.message);
+      console.warn(" Flutterwave virtual account failed:", vaError.message);
       const platform = platformBankAccount();
       if (!platform) {
+        console.warn(" No PLATFORM_ACCOUNT_NUMBER / PLATFORM_BANK_NAME / PLATFORM_ACCOUNT_NAME set, so there's no manual transfer fallback");
         return res.status(503).json({
           success: false,
           code: "TRANSFER_UNAVAILABLE",
-          message: "Bank transfer is unavailable right now. Please pay by card or try again shortly.",
+          message: "Bank transfer is unavailable right now. Please use the payment page, which also offers bank transfer, or try again shortly.",
+          useCheckout: true,
         });
       }
       bankDetails = {
@@ -1115,8 +1147,23 @@ export const initiateBankTransfer = async (req, res) => {
       paymentMethod = "manual_bank_transfer";
     }
 
-    // Create payment record
-    const payment = new Payment({
+    let payment;
+    if (existingPayment) {
+      // Keep the booking's own reference (the app polls it); remember the
+      // transfer's reference so the webhook finds this payment.
+      existingPayment.paymentMethod = paymentMethod;
+      existingPayment.checkoutRefs = [...new Set([...(existingPayment.checkoutRefs || []), reference])];
+      existingPayment.metadata = {
+        ...existingPayment.metadata,
+        bankTransferDetails: { ...bankDetails, reference },
+        transferType: bankDetails.type,
+        transferReference: reference,
+      };
+      existingPayment.markModified("metadata");
+      await existingPayment.save();
+      payment = existingPayment;
+    } else {
+    payment = new Payment({
       ...(ride ? { rideId: ride._id } : { deliveryId: delivery._id }),
       customerId: customer._id,
       amount: amount,
@@ -1150,6 +1197,8 @@ export const initiateBankTransfer = async (req, res) => {
       delivery.payment.reference = reference;
       await delivery.save();
     }
+    }
+    const pollRef = payment.paystackReference;
 
     console.log(
       ` Bank transfer initiated (${bankDetails.type}) for ${ride ? `ride ${rideId}` : `delivery ${deliveryId}`}`,
@@ -1160,7 +1209,7 @@ export const initiateBankTransfer = async (req, res) => {
       message: "Bank transfer details generated successfully",
       data: {
         paymentId: payment._id,
-        reference: reference,
+        reference: pollRef,
         amount: amount,
         bankDetails: bankDetails,
         transferType: bankDetails.type,
@@ -1176,7 +1225,7 @@ export const initiateBankTransfer = async (req, res) => {
           "Return to this app  payment confirms automatically",
         ],
         polling: {
-          url: `/api/payments/status/${reference}`,
+          url: `/api/payments/status/${pollRef}`,
           intervalSeconds: 5,
           timeoutMinutes: 30,
         },

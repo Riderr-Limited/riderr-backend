@@ -372,12 +372,15 @@ export const createDedicatedVirtualAccount = async (accountData) => {
       accountData.metadata?.reference ||
       `RIDERR-VA-${Date.now()}-${crypto.randomBytes(4).toString("hex").toUpperCase()}`;
 
+    // A one-off (dynamic) account doesn't need a BVN; an empty one can be rejected.
+    const bvn = String(accountData.bvn || process.env.PLATFORM_BVN || "").trim();
     const response = await flwAxios.post("/virtual-account-numbers", {
       email: accountData.email,
       is_permanent: false,
-      bvn: accountData.bvn || process.env.PLATFORM_BVN || "",
+      ...(bvn ? { bvn } : {}),
       tx_ref: txRef,
       amount: accountData.amount || accountData.metadata?.amount,
+      currency: "NGN",
       narration: `Riderr Payment`,
     });
 
