@@ -2300,10 +2300,17 @@ export const calculateDeliveryFare = async (req, res) => {
 
     console.log(` Distance calculated: ${distance.toFixed(2)} km`);
 
-    if (distance < 0.1) {
+    // Too close is about the two points themselves (straight line), not the road.
+    const apartMeters = Math.round(calculateDistance(pickup.lat, pickup.lng, dropoff.lat, dropoff.lng) * 1000);
+    if (apartMeters < 100) {
       return res.status(400).json({
         success: false,
-        message: "Pickup and dropoff locations are too close (minimum 100m)",
+        code: "LOCATIONS_TOO_CLOSE",
+        message: apartMeters === 0
+          ? "Pickup and drop-off are the same place. Choose the drop-off location."
+          : `Pickup and drop-off are only ${apartMeters} m apart (minimum 100 m)`,
+        distanceMeters: apartMeters,
+        received: { pickup: { lat: pickup.lat, lng: pickup.lng }, dropoff: { lat: dropoff.lat, lng: dropoff.lng } },
       });
     }
 
@@ -2610,10 +2617,17 @@ export const createDeliveryRequest = async (req, res) => {
     const distance = route.distanceMeters / 1000;
     const routeMinutes = route.durationSeconds ? Math.ceil(route.durationSeconds / 60) : Math.ceil(distance * 3);
 
-    if (distance < 0.1) {
+    // Too close is about the two points themselves (straight line), not the road.
+    const apartMeters = Math.round(calculateDistance(pickup.lat, pickup.lng, dropoff.lat, dropoff.lng) * 1000);
+    if (apartMeters < 100) {
       return res.status(400).json({
         success: false,
-        message: "Pickup and dropoff locations are too close (minimum 100m)",
+        code: "LOCATIONS_TOO_CLOSE",
+        message: apartMeters === 0
+          ? "Pickup and drop-off are the same place. Choose the drop-off location."
+          : `Pickup and drop-off are only ${apartMeters} m apart (minimum 100 m)`,
+        distanceMeters: apartMeters,
+        received: { pickup: { lat: pickup.lat, lng: pickup.lng }, dropoff: { lat: dropoff.lat, lng: dropoff.lng } },
       });
     }
 
@@ -2801,7 +2815,7 @@ export const createDeliveryRequest = async (req, res) => {
     );
 
     //  NO DRIVERS FOUND  notify admin instead of showing company list
-    if (dispatchResult.candidateCount === 0) {
+    if (dispatchResult.candidateCount === 0 && !dispatchResult.deferred && !paymentData) {
       await notifyAdmins(
         "No Drivers Available",
         `Delivery #${delivery.referenceId} has no available drivers nearby. Customer: ${delivery.customerName}. Pickup: ${delivery.pickup.address || "N/A"}. Fare: ${delivery.fare.totalFare.toLocaleString()}`,
@@ -2813,6 +2827,9 @@ export const createDeliveryRequest = async (req, res) => {
         noDriversFound: true,
         message: "Your delivery request has been created. We are searching for available drivers and will notify you once one is assigned.",
         data: {
+          deliveryId: delivery._id,
+          payment: paymentData,
+          requiresPayment: paymentData !== null,
           delivery: {
             _id: delivery._id,
             referenceId: delivery.referenceId,
@@ -2831,6 +2848,8 @@ export const createDeliveryRequest = async (req, res) => {
       success: true,
       message: "Delivery request created successfully",
       data: {
+        deliveryId: delivery._id, // send this to POST /api/payments/checkout
+        nextAction: paymentData ? "open_checkout" : "wait_for_rider",
         delivery: {
           _id: delivery._id,
           referenceId: delivery.referenceId,
@@ -2849,9 +2868,7 @@ export const createDeliveryRequest = async (req, res) => {
         payment: paymentData,
         requiresPayment: paymentData !== null,
         message: paymentData
-          ? paymentMethod === "transfer"
-            ? "Please complete bank transfer to confirm your delivery"
-            : "Please complete card payment to confirm your delivery"
+          ? "Pay to send your delivery to riders"
           : dispatchResult.notifiedCount > 0
           ? `${dispatchResult.notifiedCount} nearby driver${dispatchResult.notifiedCount !== 1 ? "s" : ""} notified!`
           : "Request created. Searching for available drivers...",

@@ -25,9 +25,25 @@ const fail = (res, status, code, message) => res.status(status).json({ success: 
 export const createCheckout = async (req, res) => {
   try {
     const user = req.user;
-    const { deliveryId, rideId, errandId, redirectUrl } = req.body || {};
+    const body = req.body || {};
+    let { deliveryId, rideId, errandId } = body;
+    const { redirectUrl } = body;
+    // The booking's payment reference works too.
+    if (!deliveryId && !rideId && !errandId && (body.reference || req.query.reference)) {
+      const ref = String(body.reference || req.query.reference);
+      const p = await Payment.findOne({ customerId: user._id, $or: [{ paystackReference: ref }, { checkoutRefs: ref }] }).select("deliveryId rideId errandId").lean();
+      if (p) ({ deliveryId, rideId, errandId } = { deliveryId: p.deliveryId, rideId: p.rideId, errandId: p.errandId });
+    }
     const which = [deliveryId && "delivery", rideId && "ride", errandId && "errand"].filter(Boolean);
-    if (which.length !== 1) return fail(res, 400, "JOB_REQUIRED", "Send one of deliveryId, rideId or errandId");
+    if (which.length !== 1) {
+      return res.status(400).json({
+        success: false,
+        code: "JOB_REQUIRED",
+        message: "Send one of deliveryId, rideId or errandId (or the payment reference)",
+        hint: 'Use data.deliveryId from POST /api/deliveries/request, e.g. { "deliveryId": "6b0e..." }',
+        received: Object.keys(body),
+      });
+    }
 
     // The job must belong to this customer and still be waiting for payment.
     let job, filter;
