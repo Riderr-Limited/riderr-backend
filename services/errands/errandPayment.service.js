@@ -18,7 +18,7 @@ import { calculateFare } from "../../utils/fareCalculator.js";
 import { initiateTransfer } from "../../utils/flutterwave.js";
 import { resolvePayee, payoutPayment, platformFeePercent } from "../payments/payout.service.js";
 import { markRefundPending } from "../payments/refund.service.js";
-import { distanceKm } from "../rider/common.js";
+import { getRoute } from "../maps/routing.service.js";
 
 export class ErrandPaymentError extends Error {
   constructor(message, statusCode = 400, code) {
@@ -31,12 +31,14 @@ export class ErrandPaymentError extends Error {
 const money = (n) => Math.round(Number(n) || 0);
 
 /** Price an errand on the server (customers can't set the fee themselves). */
-export const quoteErrand = ({ errandType, spendingLimit, estimatedItemCost, pickupLat, pickupLng, destinationLat, destinationLng }) => {
+export const quoteErrand = async ({ errandType, spendingLimit, estimatedItemCost, pickupLat, pickupLng, destinationLat, destinationLng }) => {
   const itemMoney = money(errandType === "PURCHASE" ? spendingLimit : estimatedItemCost);
   if (itemMoney < 0) throw new ErrandPaymentError("Item money can't be negative", 400, "INVALID_AMOUNT");
   const hasRoute = [pickupLat, pickupLng, destinationLat, destinationLng].every((v) => Number.isFinite(Number(v)));
-  // Road distance is about 1.3x the straight line in town.
-  const km = hasRoute ? distanceKm(Number(pickupLat), Number(pickupLng), Number(destinationLat), Number(destinationLng)) * 1.3 : 0;
+  // Road distance (Google Routes when configured, otherwise an estimate).
+  const km = hasRoute
+    ? (await getRoute({ lat: Number(pickupLat), lng: Number(pickupLng) }, { lat: Number(destinationLat), lng: Number(destinationLng) })).distanceMeters / 1000
+    : 0;
   const fare = calculateFare({ distance: Math.max(km, 1), itemType: "parcel", itemWeight: 1, vehicleType: "bike" });
   const deliveryFee = money((fare.totalFare || 0) + Number(process.env.ERRAND_SERVICE_CHARGE || 0));
   const platformFee = money((deliveryFee * platformFeePercent("delivery")) / 100);

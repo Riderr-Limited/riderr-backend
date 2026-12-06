@@ -304,7 +304,7 @@ The best riders near a pickup are offered each job first, in **waves**:
 | 2 | Next 5 | After 30 s with no accept, or as soon as all of wave 1 decline |
 | Final | Every eligible rider nearby, including riders who come online later | After another 30 s |
 
-**How riders are ranked:** customer rating (weighted by how many reviews they have), distance (within 10 km), and reliability (jobs completed versus jobs cancelled or failed). [Performance](#14-performance-and-ratings) shows the rider these numbers.
+**How riders are ranked:** customer rating (weighted by how many reviews they have), distance (within 25 km), and reliability (jobs completed versus jobs cancelled or failed). [Performance](#14-performance-and-ratings) shows the rider these numbers.
 
 **Who is never offered jobs:**
 - Riders who are offline or on a break.
@@ -553,7 +553,9 @@ One line per job, newest first:
 
 ## 11. Hotspots / demand map
 
-### `GET /driver/hotspots?lat=12.0&lng=8.5&radiusKm=10`
+### `GET /driver/hotspots?lat=12.0&lng=8.5&radiusKm=25`
+
+The response also has `requests`: live delivery requests within 25 km that the rider can accept from the map. See [DRIVER_API.md §17](DRIVER_API.md#17-hotspots-demand-map) for the fields.
 
 | Query | Required | Notes |
 |---|---|---|

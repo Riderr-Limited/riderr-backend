@@ -43,8 +43,8 @@ const level = (perHour, open) => {
   return "low";
 };
 
-export const getHotspots = async ({ lat, lng, radiusKm = 10, now = new Date(), preferredZones = [] }) => {
-  radiusKm = Math.min(25, Math.max(1, Number(radiusKm) || 10));
+export const getHotspots = async ({ lat, lng, radiusKm = 25, now = new Date(), preferredZones = [] }) => {
+  radiusKm = Math.min(Number(process.env.RIDER_REQUEST_RADIUS_KM || 25), Math.max(1, Number(radiusKm) || 25));
   const g = grid(lat);
   const cacheKey = `${g.key(lat, lng)}:${radiusKm}:${Math.floor(now.getTime() / CACHE_MS)}`;
   const hit = cache.get(cacheKey);

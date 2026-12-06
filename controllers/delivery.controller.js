@@ -18,6 +18,8 @@ import { markRefundPending, pendingRefundMessage } from "../services/payments/re
 import { getActiveJob, getActiveJobs, activeJobBlock, riderBusyBlock, capacityBlock, stackingContext, jobCapacityProblem } from "../services/rider/activeJob.service.js";
 import { verifyHandover, handoverErrorResponse, newHandoverCodes, getHandoverCodes } from "../services/delivery/handover.service.js";
 import { scheduleFromBooking, notOnHold, listMarketplace, claimScheduled, unclaimScheduled, listMyScheduled } from "../services/delivery/scheduled.service.js";
+import { getRoute } from "../services/maps/routing.service.js";
+import { openRequestsQuery, radiusFromQuery, requestRadiusKm, isPayable } from "../services/delivery/openRequests.service.js";
 
 // Notify all admin users
 const notifyAdmins = async (title, message, data = {}) => {
@@ -362,7 +364,8 @@ export const getNearbyDeliveryRequests = async (req, res) => {
       });
     }
 
-    const { lat, lng, maxDistance = 10 } = req.query;
+    const { lat, lng } = req.query;
+    const maxDistance = radiusFromQuery(req.query.maxDistance ?? req.query.radiusKm); // default 25 km
 
     let latitude, longitude;
 
@@ -384,10 +387,8 @@ export const getNearbyDeliveryRequests = async (req, res) => {
 
     //  STEP 1: Get all available deliveries with basic filters
     const deliveries = await Delivery.find({
-      status: "created",
-      ...notOnHold(),
-      driverId: null, // matches missing too (re-dispatched deliveries)
-      ...visibleToDriverFilter(driver._id),
+      // Paid (or older cash), offered to this rider, not declined by them.
+      ...openRequestsQuery(driver._id),
     })
       .populate("customerId", "name phone avatarUrl rating")
       .sort({ createdAt: -1 })
@@ -421,34 +422,10 @@ export const getNearbyDeliveryRequests = async (req, res) => {
         }
       }
 
-      //  CHECK 3: Payment method validation - UPDATED TO INCLUDE BANK TRANSFERS
+      //  CHECK 3: Payment (the query already keeps paid / older cash only)
       const paymentMethod = delivery.payment?.method;
       const paymentStatus = delivery.payment?.status;
-      
-      console.log(` Delivery ${delivery._id}: method=${paymentMethod}, status=${paymentStatus}`);
-      
-      let shouldSkip = false;
-      
-      if (paymentMethod === 'cash') {
-        // Cash payments are always OK regardless of status
-        console.log(` Cash payment - OK to show`);
-      } else if (['card', 'bank_transfer', 'bank', 'online'].includes(paymentMethod)) {
-        //  UPDATED: Non-cash payments (card AND bank transfer) must be paid
-        if (paymentStatus !== 'paid') {
-          console.log(` ${paymentMethod} payment not paid (status: ${paymentStatus}) - skipping`);
-          shouldSkip = true;
-        } else {
-          console.log(` ${paymentMethod} payment is paid - OK to show`);
-        }
-      } else {
-        // Unknown payment method - skip to be safe
-        console.log(` Unknown payment method: ${paymentMethod} - skipping`);
-        shouldSkip = true;
-      }
-      
-      if (shouldSkip) {
-        continue;
-      }
+      if (!isPayable(delivery)) continue;
 
       //  CHECK 4: Distance validation
       const distance = calculateDistance(
@@ -2315,12 +2292,11 @@ export const calculateDeliveryFare = async (req, res) => {
     console.log(` Pickup: ${pickupAddress.formattedAddress}`);
     console.log(` Dropoff: ${dropoffAddress.formattedAddress}`);
 
-    const distance = calculateDistance(
-      pickup.lat,
-      pickup.lng,
-      dropoff.lat,
-      dropoff.lng
-    );
+    // Road distance and time (Google Routes when GOOGLE_MAPS_API_KEY is set;
+    // otherwise an estimate). Cached for 15 min, so quote and booking match.
+    const route = await getRoute({ lat: Number(pickup.lat), lng: Number(pickup.lng) }, { lat: Number(dropoff.lat), lng: Number(dropoff.lng) });
+    const distance = route.distanceMeters / 1000;
+    const routeMinutes = route.durationSeconds ? Math.ceil(route.durationSeconds / 60) : Math.ceil(distance * 3);
 
     console.log(` Distance calculated: ${distance.toFixed(2)} km`);
 
@@ -2344,7 +2320,7 @@ export const calculateDeliveryFare = async (req, res) => {
       itemType: itemType || "parcel",
     });
 
-    const estimatedDurationMin = Math.ceil(distance * 3);
+    const estimatedDurationMin = routeMinutes;
 
     let nearbyDriversCount = 0;
     let nearbyDriversInfo = [];
@@ -2397,7 +2373,7 @@ export const calculateDeliveryFare = async (req, res) => {
             driverLng
           );
 
-          if (distanceToPickup <= 10) {
+          if (distanceToPickup <= requestRadiusKm()) {
             return {
               _id: driver._id,
               distance: parseFloat(distanceToPickup.toFixed(2)),
@@ -2628,12 +2604,11 @@ export const createDeliveryRequest = async (req, res) => {
       }
     }
 
-    const distance = calculateDistance(
-      pickup.lat,
-      pickup.lng,
-      dropoff.lat,
-      dropoff.lng
-    );
+    // Road distance and time (Google Routes when GOOGLE_MAPS_API_KEY is set;
+    // otherwise an estimate). Cached for 15 min, so quote and booking match.
+    const route = await getRoute({ lat: Number(pickup.lat), lng: Number(pickup.lng) }, { lat: Number(dropoff.lat), lng: Number(dropoff.lng) });
+    const distance = route.distanceMeters / 1000;
+    const routeMinutes = route.durationSeconds ? Math.ceil(route.durationSeconds / 60) : Math.ceil(distance * 3);
 
     if (distance < 0.1) {
       return res.status(400).json({
@@ -2714,7 +2689,7 @@ export const createDeliveryRequest = async (req, res) => {
       },
 
       estimatedDistanceKm: distance,
-      estimatedDurationMin: Math.ceil(distance * 3),
+      estimatedDurationMin: routeMinutes,
 
       payment: {
         method,

@@ -60,7 +60,7 @@ export const createErrand = async (req, res) => {
     // Priced on the server and paid in the app (no cash): item money + delivery fee.
     let quote;
     try {
-      quote = quoteErrand({ errandType, spendingLimit, estimatedItemCost, pickupLat, pickupLng, destinationLat, destinationLng });
+      quote = await quoteErrand({ errandType, spendingLimit, estimatedItemCost, pickupLat, pickupLng, destinationLat, destinationLng });
     } catch (e) {
       return res.status(e.statusCode || 400).json({ success: false, code: e.code, message: e.message });
     }
