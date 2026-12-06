@@ -32,6 +32,7 @@ const paidInFull = (payment, gatewayData) => {
 };
 const PLATFORM_FEE_PCT = parseFloat(process.env.PLATFORM_FEE_PERCENTAGE) || 10;
 import { splitAmount, payoutPayment, markTransferFailed } from "../services/payments/payout.service.js";
+import { markWithdrawalConfirmed } from "../services/payments/riderWallet.service.js";
 import { recordCashCommission, recordCashDelivery } from "../services/payments/commission.service.js";
 import { markRefundPending } from "../services/payments/refund.service.js";
 import Ride from "../models/ride.model.js";
@@ -1529,7 +1530,7 @@ export const completeAndSettlePayment = async (req, res) => {
     }
 
     // Check if already settled (or a payout is already in progress)
-    if (payment.escrowDetails?.settledToCompany || ["processing", "paid"].includes(payment.metadata?.payoutStatus)) {
+    if (payment.escrowDetails?.settledToCompany || ["processing", "paid", "available"].includes(payment.metadata?.payoutStatus)) {
       await session.abortTransaction();
       session.endSession();
       return res.status(400).json({
@@ -1610,8 +1611,8 @@ export const completeAndSettlePayment = async (req, res) => {
     // once: if anything fails after the transfer, the payment stays marked
     // as being paid out and is never sent again. If the transfer itself
     // fails, the payout is marked failed and can be retried
-    // (POST /api/admin/payouts/:paymentId/retry, or automatically when an
-    // individual rider adds their bank account).
+    // (POST /api/admin/payouts/:paymentId/retry). Individual riders' share goes
+    // into their Riderr balance; they withdraw it themselves.
     await session.commitTransaction();
     session.endSession();
 
@@ -1626,6 +1627,34 @@ export const completeAndSettlePayment = async (req, res) => {
     // after deducting any cash commission the rider owes.
     const companyId = delivery.companyId?._id || delivery.companyId || null;
     const payout = await payoutPayment(payment._id, riderId, { companyId });
+
+    // Individual rider: the money is in their balance, they withdraw it.
+    if (payout.held) {
+      try {
+        const driver = riderId ? await Driver.findById(riderId).select("userId").lean() : null;
+        if (driver?.userId) {
+          await sendNotification({
+            userId: driver.userId,
+            title: "Delivery completed",
+            message: `${Number(payout.amount || 0).toLocaleString()} for delivery #${delivery.referenceId} is in your Riderr balance. Withdraw it any time from Earnings.`,
+            data: { type: "earnings_added", deliveryId: delivery._id, amount: payout.amount },
+          });
+        }
+      } catch (notificationError) {
+        console.error(" Notification error (non-critical):", notificationError);
+      }
+      return res.status(200).json({
+        success: true,
+        message: "Delivery verified. The rider's earnings are in their balance.",
+        data: {
+          deliveryId: delivery._id,
+          paymentId: payment._id,
+          status: "completed",
+          review,
+          settlement: { success: true, status: "in_rider_balance", heldInBalance: true, amount: payout.amount, platformFee: payment.platformFee },
+        },
+      });
+    }
 
     if (!payout.success) {
       console.error(" [SETTLEMENT FAILED]", payout.error);
@@ -2095,16 +2124,14 @@ export const handlePaystackWebhook = async (req, res) => {
     }
     if (eventType === "transfer.completed" && status === "successful") {
       const transferRef = event.data?.reference;
-      const payment = await Payment.findOne({
-        "metadata.settlementReference": transferRef,
-      });
-      if (payment) {
-        payment.escrowDetails.settledToCompany = true;
-        payment.escrowDetails.settlementDate = new Date();
-        payment.escrowDetails.paystackTransferId = String(event.data?.id);
-        payment.markModified("escrowDetails");
-        await payment.save();
-        console.log(" Transfer confirmed via webhook:", transferRef);
+      if (transferRef) {
+        // One withdrawal can cover several jobs, so update them all.
+        const r = await Payment.updateMany(
+          { "metadata.settlementReference": transferRef, "metadata.payoutStatus": "paid" },
+          { $set: { "escrowDetails.settledToCompany": true, "escrowDetails.settlementDate": new Date(), "escrowDetails.paystackTransferId": String(event.data?.id), "metadata.transferConfirmedAt": new Date() } }
+        );
+        const w = await markWithdrawalConfirmed(transferRef, event.data?.id);
+        if (r.modifiedCount || w) console.log(" Transfer confirmed via webhook:", transferRef);
       }
     }
 

@@ -245,12 +245,12 @@ The account is looked up with the bank, and **the account name must match the ri
 ```json
 {
   "success": true,
-  "message": "Bank account saved. 1 pending payout(s) sent.",
-  "data": { "bankName": "GTBank", "bankCode": "058", "accountName": "AMINA BELLO YUSUF", "accountNumber": "******7890", "verified": true, "pendingPayoutsSent": 1, "pendingPayoutsAmount": 850 }
+  "message": "Bank account saved. You can withdraw 850 from Earnings.",
+  "data": { "bankName": "GTBank", "bankCode": "058", "accountName": "AMINA BELLO YUSUF", "accountNumber": "******7890", "verified": true, "balance": { "available": 850, "withdrawable": 850, "canWithdraw": true, "...": "same as GET /driver/earnings/balance" } }
 }
 ```
 
-Any payouts that were waiting for an account are sent straight away (`pendingPayoutsSent`).
+Nothing is sent automatically: `data.balance` shows what the rider can now withdraw ([Withdrawing earnings](#withdrawing-earnings-individual-riders)). `balance` is `null` for company riders.
 
 **Errors:**
 - **400 `ACCOUNT_NAME_MISMATCH`:** the account isn't in the rider's name.
@@ -384,10 +384,10 @@ Rides are paid in the app before they're offered.
 ## 9. Getting paid, cash and commission
 
 **In-app jobs (card or transfer):**
-- **Commission:** Riderr keeps its commission, and the rest is **sent to the rider's bank automatically**.
-- **Timing:** for rides, when the trip completes. For deliveries, when the customer confirms.
-- **Nothing to withdraw:** the money arrives on its own.
-- **Failed payouts:** Riderr retries them. Payouts waiting for a bank account are sent when the rider adds one.
+- **Commission:** Riderr keeps its commission; the rest is the rider's.
+- **Individual riders:** the rest goes into the rider's **Riderr balance**, and the rider **withdraws it** when they want (below).
+- **Company riders:** it's paid to the company automatically.
+- **Timing:** for rides, when the trip completes. For deliveries and errands, when the customer confirms.
 
 **Older cash jobs** (new deliveries are all paid in the app):
 - **The fare:** the rider keeps the whole fare.
@@ -438,6 +438,50 @@ Rides are paid in the app before they're offered.
 
 ---
 
+### Withdrawing earnings (individual riders)
+
+Job earnings are **not** sent to the bank after each job. They go into the rider's **Riderr balance**, and the rider taps **Withdraw** when they want the money. Company riders' earnings still go to their company automatically.
+
+**`GET /driver/earnings/balance`**
+
+```json
+{ "success": true, "data": {
+    "currency": "NGN",
+    "available": 5100, "jobs": 3,
+    "commissionToDeduct": 0, "withdrawable": 5100,
+    "beingSent": 0, "paidToBank": 12400,
+    "minimum": 100,
+    "canWithdraw": true, "blockedReason": null,
+    "bankAccount": { "bankName": "GTBank", "accountLast4": "7890" },
+    "lastWithdrawal": { "id": "6b12...", "amount": 3400, "jobs": 2, "amountSent": 3400, "status": "paid", "problem": null, "createdAt": "..." } } }
+```
+
+- **Enable the Withdraw button** with `canWithdraw`. When it's `false`, `blockedReason` says why: `BANK_ACCOUNT_REQUIRED`, `BELOW_MINIMUM`, `WITHDRAWAL_IN_PROGRESS` or `INDIVIDUAL_ONLY`.
+- **`withdrawable`** is what reaches the bank: `available` minus any commission the rider owes.
+
+**`POST /driver/earnings/withdraw`** (no body) sends the whole balance in one transfer:
+
+```json
+{ "success": true, "message": "5,100 sent to your GTBank account",
+  "data": { "withdrawalId": "6b12...", "jobs": 3, "amount": 5100, "commissionDeducted": 0, "amountSent": 5100, "bank": { "bankName": "GTBank", "accountLast4": "7890" }, "status": "paid", "reference": "RIDERR-EARN-6b12..." } }
+```
+
+| Response | Meaning | Show |
+|---|---|---|
+| `200`, `status: "paid"` | Sent | `message` |
+| `202`, `status: "checking"` | The bank didn't answer in time; Riderr is checking | `message`. Don't let them withdraw again until the balance shows `canWithdraw` |
+| `400 BANK_ACCOUNT_REQUIRED` | No verified bank account | Open the bank account screen |
+| `400 BELOW_MINIMUM` | Under `minimum` (₦100) | |
+| `409 WITHDRAWAL_IN_PROGRESS` | One is already being sent | Refresh |
+| `502 WITHDRAWAL_FAILED` | The transfer was refused. The money **stays in the balance** | `message`. `reason` is `PAYOUT_BANK_DETAILS` (rider should check their bank account) or a Riderr-side code (try later) |
+| `403 INDIVIDUAL_ONLY` | Company rider | Hide the button |
+
+- **Disable the button** while the request runs. Two taps never send the money twice.
+- **History:** `GET /driver/earnings/withdrawals?page=1` lists withdrawals (same fields as `lastWithdrawal`).
+- **In job history** (`GET /driver/earnings/history`), a job in the balance shows `payout.status: "in_balance"`.
+- **If the bank refuses a transfer later,** the money goes back into the balance and the rider gets a `withdrawal_failed` notification.
+- **Bonuses are separate:** they're withdrawn with `POST /driver/rewards/withdraw`.
+
 ## 10. Earnings dashboard
 
 ### `GET /driver/dashboard`
@@ -474,13 +518,14 @@ Everything for the earnings home screen in one call.
       "daily": { "target": 10000, "earned": 6500, "remaining": 3500, "percent": 65, "reached": false },
       "weekly": null
     },
-    "pending": { "payoutsBeingSent": 0, "payoutsFailed": 0, "payoutsFailedJobs": 0, "awaitingCustomerConfirmation": 2550 },
+    "pending": { "inBalance": 1700, "payoutsBeingSent": 0, "payoutsFailed": 0, "payoutsFailedJobs": 0, "awaitingCustomerConfirmation": 2550 },
     "bonuses": { "available": 1400, "withdrawing": 0, "paid": 2900, "totalEarned": 4300 },
     "withdrawable": { "rewardsAvailable": 1400, "commissionToDeduct": 0, "amount": 1400, "minimum": 500, "canWithdraw": true },
+    "earningsBalance": { "available": 1700, "jobs": 1, "withdrawable": 1700, "minimum": 100, "canWithdraw": true, "blockedReason": null, "...": "same as GET /driver/earnings/balance" },
     "commissionOwedNow": 0,
     "bankAccount": { "bankName": "GTBank", "accountLast4": "7890" },
     "notes": {
-      "jobPayouts": "In-app job earnings are sent to your bank automatically after each job (minus any cash commission you owe).",
+      "jobPayouts": "In-app job earnings go into your Riderr balance after each job. Withdraw them to your bank any time (see earningsBalance).",
       "withdrawable": "Bonuses build up here until you withdraw them."
     }
   }
@@ -497,7 +542,9 @@ Everything for the earnings home screen in one call.
 | `cash.collected` | Fares collected in cash. The commission on these is owed (`commissionOwedNow`) |
 | `inApp.paidToBank` | Actually transferred to the rider's bank |
 | `inApp.awaitingCustomerConfirmation` | In-app jobs the customer hasn't confirmed yet |
-| `pending.payoutsFailed` | Payouts that failed (support retries them). Show a warning if > 0 |
+| `earningsBalance` | Job earnings the rider can withdraw now. Drives the **Withdraw** button (`canWithdraw`) |
+| `pending.inBalance` | This month's job earnings still in the balance |
+| `pending.payoutsFailed` | Company payouts that failed, or a withdrawal Riderr is checking |
 | `withdrawable.amount` | Bonus money the rider can withdraw now, after any commission owed |
 | `goals` | `null` when no goal is set |
 
@@ -939,16 +986,16 @@ Response:
 - **Then check the result** with `GET /payments/status/:reference` (poll every few seconds for up to a minute). Don't trust the redirect alone: the payment counts once Riderr's webhook has confirmed it. `paymentMethod` then shows how they paid: `card`, `bank_transfer`, `opay` or `ussd`.
 - **Calling it again** (the customer closed the page) gives a fresh link for the same payment.
 - **Time limit:** an unpaid delivery is cancelled after **15 minutes** (`expiresAt`).
-- **Errors:** `JOB_REQUIRED` (send one ID), `NO_PAYMENT` / `404` (not this customer's booking), `JOB_CANCELLED`, `ALREADY_PAID`, `503 CHECKOUT_UNAVAILABLE` (try again).
+- **Errors:** `JOB_REQUIRED` (send one ID; the response has a `hint` and the field names it `received`), `NO_PAYMENT` / `404` (not this customer's booking), `JOB_CANCELLED`, `ALREADY_PAID`, `503 CHECKOUT_UNAVAILABLE` (try again).
 - The older card and transfer endpoints (`/payments/charge-card`, `/payments/initiate-bank-transfer`) still work, but the checkout page is the one to use.
 
 ### Deliveries
 
 | Step | Endpoint | Notes |
 |---|---|---|
-| Fare | `POST /deliveries/calculate-fare { pickupLat, pickupLng, dropoffLat, dropoffLng, itemType?, itemWeight? }` | |
-| Book | `POST /deliveries/request` | `{ pickupAddress, pickupLat, pickupLng, dropoffAddress, dropoffLat, dropoffLng, recipientName, recipientPhone, itemType, itemDescription?, scheduledFor? }`. Leave out `paymentMethod` (or send `"checkout"`). `"cash"` is refused with `400 CASH_NOT_ACCEPTED`. Response has `nextAction: "open_checkout"` and the delivery ID |
-| Pay | `POST /payments/checkout { deliveryId }` | See above. The delivery goes to riders as soon as it's paid |
+| Fare | `POST /deliveries/calculate-fare { pickupLat, pickupLng, dropoffLat, dropoffLng, itemType?, itemWeight? }` | Call it only once a drop-off is chosen. `400 LOCATIONS_TOO_CLOSE` when the two points are under 100 m apart (`distanceMeters`, and `received` echoes the coordinates sent) |
+| Book | `POST /deliveries/request` | `{ pickupAddress, pickupLat, pickupLng, dropoffAddress, dropoffLat, dropoffLng, recipientName, recipientPhone, itemType, itemDescription?, scheduledFor? }`. Leave out `paymentMethod` (or send `"checkout"`). `"cash"` is refused with `400 CASH_NOT_ACCEPTED`. Response always has `data.deliveryId`, `data.payment.reference` and `nextAction: "open_checkout"`, also when no riders are online |
+| Pay | `POST /payments/checkout { deliveryId }` | Use `data.deliveryId` from the booking (or send `{ "reference": data.payment.reference }`). The delivery goes to riders as soon as it's paid |
 | Codes | `GET /deliveries/:deliveryId/codes` | The pickup and delivery codes ([below](#pickup-and-delivery-codes)) |
 | Track | `GET /deliveries/:deliveryId/track`, `GET /deliveries/customer/active` | |
 | Confirm received | `POST /payments/complete-and-settle/:deliveryId { "verified": true, "review": "optional text" }` | This releases the rider's payout |

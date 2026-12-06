@@ -11,8 +11,13 @@ import * as schedule from "../services/rider/schedule.service.js";
 import * as incentives from "../services/rider/incentives.service.js";
 import { RiderError } from "../services/rider/schedule.service.js";
 import { listOpenRequests, radiusFromQuery } from "../services/delivery/openRequests.service.js";
+import * as wallet from "../services/payments/riderWallet.service.js";
 
 const fail = (res, error, label) => {
+  if (error instanceof wallet.WalletError) {
+    const { statusCode, code, message, stack, ...extra } = error;
+    return res.status(statusCode || 400).json({ success: false, message, code, ...extra });
+  }
   if (error instanceof RiderError || error.statusCode) {
     return res.status(error.statusCode || 400).json({ success: false, message: error.message, ...(error.code ? { code: error.code } : {}) });
   }
@@ -193,8 +198,32 @@ export const adminCancelReward = adminHandler("Cancel reward", async (req) => ({
   data: await incentives.cancelReward(req.params.id, req.user, req.body?.reason),
 }));
 
+// Job earnings: kept in the rider's balance until they withdraw them.
+export const getEarningsBalance = riderHandler("Earnings balance", (driver) => wallet.getRiderBalance(driver));
+
+export const withdrawEarnings = async (req, res) => {
+  try {
+    const driver = await loadDriver(req);
+    const data = await wallet.withdrawEarnings(driver);
+    if (data.status === "checking") return res.status(202).json({ success: true, message: data.message, data });
+    res.status(200).json({ success: true, message: `${data.amountSent.toLocaleString()} sent to your ${data.bank.bankName || "bank"} account`, data });
+  } catch (error) {
+    fail(res, error, "Withdraw earnings");
+  }
+};
+
+export const listEarningsWithdrawals = riderHandler("Earnings withdrawals", (driver, req) => wallet.listEarningsWithdrawals(driver, req.query));
+
+export const adminResolveWithdrawal = adminHandler("Resolve withdrawal", async (req) => {
+  if (typeof req.body?.sent !== "boolean") throw new RiderError('Send { "sent": true } if Flutterwave shows the transfer went, or { "sent": false } if not', 400, "SENT_REQUIRED");
+  return {
+    message: req.body.sent ? "Marked as sent" : "Put back in the rider's balance",
+    data: await wallet.resolveUnsureWithdrawal(req.params.id, req.body.sent, req.user._id),
+  };
+});
+
 export const adminListRiderWithdrawals = adminHandler("List withdrawals", async (req) => {
-  const q = req.query.status ? { status: req.query.status } : {};
+  const q = { ...(req.query.status ? { status: req.query.status } : {}), ...(req.query.kind ? { kind: req.query.kind } : {}) };
   const items = await RiderWithdrawal.find(q).sort({ createdAt: -1 }).limit(200)
     .populate({ path: "driverId", select: "userId", populate: { path: "userId", select: "name phone" } }).lean();
   return { data: items };

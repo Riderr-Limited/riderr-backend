@@ -85,14 +85,15 @@ export const completeRefund = async (req, res) => {
     if (!mongoose.Types.ObjectId.isValid(paymentId)) {
       return res.status(404).json({ success: false, message: "Payment not found" });
     }
-    const { reference, note, amount } = req.body || {};
+    const { reference, note, amount, takeFromRiderBalance } = req.body || {};
     const r = await completeManualRefund(paymentId, {
       adminUserId: req.user._id,
+      takeFromRiderBalance: takeFromRiderBalance === true,
       reference,
       note,
       amount: amount != null ? Number(amount) : undefined
     });
-    if (!r.success) return res.status(r.status || 400).json({ success: false, message: r.error });
+    if (!r.success) return res.status(r.status || 400).json({ success: false, message: r.error, ...(r.code ? { code: r.code } : {}) });
     res.status(200).json({
       success: true,
       message: "Refund recorded and the customer has been notified",
@@ -384,6 +385,7 @@ export const retryPayout = async (req, res) => {
     }
     const r = await payoutPayment(payment._id, payment.driverId, { companyId: payment.companyId });
     if (!r.success) return res.status(400).json({ success: false, message: r.error, requiresAction: r.requiresAction || null });
+    if (r.held) return res.status(200).json({ success: true, message: "Put back in the rider's balance. The rider withdraws it from the app.", data: r });
     res.status(200).json({ success: true, message: "Payout sent", data: r });
   } catch (error) {
     console.error("Retry payout error:", error);

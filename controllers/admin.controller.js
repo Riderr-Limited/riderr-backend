@@ -2283,7 +2283,7 @@ export const assignDriver = async (req, res) => {
       );
     }
     await Payment.updateMany(
-      { deliveryId: delivery._id, status: { $in: ["pending", "successful"] }, "metadata.payoutStatus": { $nin: ["processing", "paid"] } },
+      { deliveryId: delivery._id, status: { $in: ["pending", "successful"] }, "metadata.payoutStatus": { $nin: ["processing", "paid", "available"] } },
       { $set: { driverId: driver._id, companyId: driver.companyId?._id || driver.companyId || null } }
     );
 
@@ -2508,15 +2508,16 @@ export const issueRefund = async (req, res) => {
     if (!mongoose.Types.ObjectId.isValid(paymentId)) {
       return res.status(404).json({ success: false, message: "Payment not found" });
     }
-    const { amount, reason, reference } = req.body || {};
+    const { amount, reason, reference, takeFromRiderBalance } = req.body || {};
     const r = await completeManualRefund(paymentId, {
       adminUserId: req.user._id,
+      takeFromRiderBalance: takeFromRiderBalance === true,
       amount: amount != null ? Number(amount) : undefined,
       note: reason,
       reference,
     });
     if (!r.success) {
-      return res.status(r.status || 400).json({ success: false, message: r.error });
+      return res.status(r.status || 400).json({ success: false, message: r.error, ...(r.code ? { code: r.code } : {}) });
     }
     res.status(200).json({
       success: true,

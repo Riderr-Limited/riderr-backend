@@ -59,7 +59,7 @@ export const pendingRefundMessage = (amount) =>
  * An admin has paid the customer back: mark the refund done.
  * `amount` defaults to the requested amount.
  */
-export const completeManualRefund = async (paymentId, { adminUserId, reference, note, amount } = {}) => {
+export const completeManualRefund = async (paymentId, { adminUserId, reference, note, amount, takeFromRiderBalance } = {}) => {
   const payment = await Payment.findById(paymentId);
   if (!payment) return { success: false, status: 404, error: "Payment not found" };
   if (payment.status === "refunded" || payment.refund?.status === "refunded") {
@@ -76,6 +76,19 @@ export const completeManualRefund = async (paymentId, { adminUserId, reference, 
       success: false,
       status: 400,
       error: "This payment was already paid out to the rider/company. Recover it from them before refunding."
+    };
+  }
+  const ps = payment.metadata?.payoutStatus;
+  if (ps === "processing") {
+    return { success: false, status: 409, code: "PAYOUT_IN_PROGRESS", error: "This job's earnings are being sent to the rider right now. Try again in a few minutes." };
+  }
+  // The job is done and the rider's share is in their Riderr balance.
+  if ((ps === "available" || ps === "failed") && !payment.companyId && !takeFromRiderBalance) {
+    return {
+      success: false,
+      status: 400,
+      code: "IN_RIDER_BALANCE",
+      error: "The rider has already earned this job (it's in their Riderr balance). To refund anyway and take it out of their balance, send { \"takeFromRiderBalance\": true }."
     };
   }
 

@@ -4,6 +4,7 @@
 // the withdrawable bonus balance.
 import mongoose from "mongoose";
 import { getRiderEarnings } from "../payments/earnings.service.js";
+import { getRiderBalance } from "../payments/riderWallet.service.js";
 import { RiderReward } from "../../models/riderPrograms.model.js";
 import { activeHours } from "./onlineTime.service.js";
 import { evaluateIncentives, rewardBalance, withdrawable } from "./incentives.service.js";
@@ -64,6 +65,7 @@ export const getDashboard = async (driver, now = new Date()) => {
     rewardBalance(driver._id),
     withdrawable(driver),
   ]);
+  const balance = await getRiderBalance(driver);
   const goals = driver.work?.goals || {};
 
   return {
@@ -76,6 +78,7 @@ export const getDashboard = async (driver, now = new Date()) => {
     goals: { daily: goal(goals.daily || 0, today.totalEarnings), weekly: goal(goals.weekly || 0, week.totalEarnings) },
     // Money not in the rider's account yet.
     pending: {
+      inBalance: month.inApp.inBalance,
       payoutsBeingSent: month.inApp.beingSent,
       payoutsFailed: month.inApp.failed,
       payoutsFailedJobs: month.inApp.failedJobs,
@@ -83,12 +86,14 @@ export const getDashboard = async (driver, now = new Date()) => {
     },
     bonuses: rewards,
     withdrawable: w,
+    // Job earnings you can withdraw (POST /api/driver/earnings/withdraw).
+    earningsBalance: balance,
     commissionOwedNow: round(driver.commission?.owed),
     bankAccount: driver.bankDetails?.verified
       ? { bankName: driver.bankDetails.bankName, accountLast4: String(driver.bankDetails.accountNumber || "").slice(-4) }
       : null,
     notes: {
-      jobPayouts: "In-app job earnings are sent to your bank automatically after each job (minus any cash commission you owe).",
+      jobPayouts: "In-app job earnings go into your Riderr balance after each job. Withdraw them to your bank any time (see earningsBalance).",
       withdrawable: "Bonuses build up here until you withdraw them.",
     },
   };

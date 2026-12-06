@@ -219,7 +219,7 @@ export const releaseDueScheduled = async ({ startDispatch, io, now = new Date() 
       if (!updated) continue;
       await Driver.updateOne({ _id: rider._id }, { $set: { currentDeliveryId: d._id, isAvailable: false } });
       await Payment.updateMany(
-        { deliveryId: d._id, status: "successful", "metadata.payoutStatus": { $nin: ["processing", "paid"] } },
+        { deliveryId: d._id, status: "successful", "metadata.payoutStatus": { $nin: ["processing", "paid", "available"] } },
         { $set: { driverId: rider._id, companyId: rider.companyId?._id || rider.companyId || null } }
       );
       await sendNotification({ userId: rider.userId._id, type: "delivery", title: "Scheduled delivery starting", message: `Head to the pickup for ${d.referenceId}: it's due at ${d.schedule.scheduledFor.toISOString()}.`, data: { type: "scheduled_assigned", deliveryId: d._id } }).catch(() => {});

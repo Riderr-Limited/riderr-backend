@@ -71,7 +71,7 @@ import {
 import { validateObjectIds } from "../middlewares/validateObjectIds.js";
 import {
   adminCreateIncentive, adminListIncentives, adminGetIncentive, adminUpdateIncentive, adminEvaluateIncentives,
-  adminListRewards, adminCancelReward, adminListRiderWithdrawals,
+  adminListRewards, adminCancelReward, adminListRiderWithdrawals, adminResolveWithdrawal,
 } from "../controllers/riderPrograms.controller.js";
 
 const router = express.Router();
@@ -287,5 +287,6 @@ router.patch("/incentives/:id", adminUpdateIncentive);
 router.get("/rider-rewards", adminListRewards);
 router.post("/rider-rewards/:id/cancel", adminCancelReward);
 router.get("/rider-withdrawals", adminListRiderWithdrawals);
+router.post("/rider-withdrawals/:id/resolve", adminResolveWithdrawal);
 
 export default router;
