@@ -6,7 +6,7 @@ When a customer creates a delivery or a ride, Riderr no longer pings every nearb
 
 ## Who can receive requests
 
-A rider must be online, available, not suspended, not on another delivery or ride, and within `DISPATCH_RADIUS_KM` (default **10 km**) of the pickup. This applies to company riders and to individual riders alike. **Individual riders must be KYC-approved**: unapproved individuals are never offered jobs.
+A rider must be online, available, not suspended, not on another delivery or ride, and within `DISPATCH_RADIUS_KM` (default **25 km**, or `RIDER_REQUEST_RADIUS_KM` if set) of the pickup. This applies to company riders and to individual riders alike. **Individual riders must be KYC-approved**: unapproved individuals are never offered jobs.
 
 ## How riders are ranked
 

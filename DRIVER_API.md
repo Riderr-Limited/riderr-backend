@@ -409,7 +409,7 @@ Jobs are offered to the best-placed riders first, in **waves**:
 
 **How riders are ranked:**
 - **Rating:** weighted by number of reviews.
-- **Distance:** within 10 km of the pickup.
+- **Distance:** within 25 km of the pickup (`RIDER_REQUEST_RADIUS_KM`).
 - **Reliability:** jobs completed versus jobs the rider cancelled or failed.
 
 **Never offered jobs:**
@@ -453,7 +453,7 @@ The rider **stays online the whole time** so customers can track them. Riders wi
 
 | Endpoint | Returns |
 |---|---|
-| `GET /deliveries/driver/nearby?lat=&lng=` | Delivery requests offered to this rider |
+| `GET /deliveries/driver/nearby?lat=&lng=&maxDistance=25` | Paid delivery requests offered to this rider, up to 25 km away (default and maximum) |
 | `GET /rides/driver/nearby?lat=&lng=` | Ride requests offered to this rider, nearest first |
 
 Both lists return the same `403` codes as going online when the rider can't work yet. The delivery list returns `400 NOT_AVAILABLE` when the rider is offline. **Only poll these once `canWork` is true and the rider is online.**
@@ -657,9 +657,9 @@ Full example responses: [RIDERR_APP_API.md §10](RIDERR_APP_API.md#10-earnings-d
 
 ## 17. Hotspots (demand map)
 
-### `GET /driver/hotspots?lat=&lng=&radiusKm=10`
+### `GET /driver/hotspots?lat=&lng=&radiusKm=25`
 
-`lat` and `lng` default to the rider's last location; `radiusKm` runs from 1 to 25. The map is split into ~1 km zones, each with:
+`lat` and `lng` default to the rider's last location; `radiusKm` runs from 1 to 25 (default 25). The map is split into ~1 km zones, each with:
 - **`demandLevel`:** `low`, `medium`, `high` or `very_high`.
 - **`expectedOrdersPerHour`:** past orders there at this time of day.
 - **`openRequestsNow`:** orders waiting right now.
@@ -667,6 +667,25 @@ Full example responses: [RIDERR_APP_API.md §10](RIDERR_APP_API.md#10-earnings-d
 - **`estimatedWaitMinutes`:** a rough wait for an order there.
 
 The response also has `suggestions` (up to 3 best places, each with a `reason`) and `heatmap` points for the map layer. **Error:** `LOCATION_REQUIRED`. Full example: [RIDERR_APP_API.md §11](RIDERR_APP_API.md#11-hotspots--demand-map).
+
+**Live requests on the map (accept from here).** The response also has `requests`: delivery requests the rider can take right now, within 25 km, nearest first. Draw them as pins on the same map, with an **Accept** button.
+```json
+"requests": {
+  "radiusKm": 25, "count": 1, "canAccept": true, "blocked": null,
+  "items": [{
+    "deliveryId": "6b0e...", "referenceId": "RID-123",
+    "pickup": { "address": "Zoo Rd, Kano", "lat": 12.0, "lng": 8.5 },
+    "dropoff": { "address": "Bompai, Kano", "lat": 12.05, "lng": 8.52 },
+    "item": { "type": "parcel", "description": "Shoes" },
+    "fare": 2100, "currency": "NGN", "tripDistanceKm": 12.2, "tripMinutes": 44,
+    "distanceFromYouKm": 3.4, "pickupMinutes": 11,
+    "customer": { "name": "Customer One", "rating": 4.8 },
+    "canAccept": true, "cannotAcceptReason": null,
+    "accept": { "method": "POST", "url": "/api/deliveries/6b0e.../accept" } }] }
+```
+- **Accept:** call `accept.url` (the normal accept endpoint, same errors). Then refresh the map: a taken request disappears.
+- **`canAccept: false`:** show the pin greyed out. `blocked.code` (whole list) or `cannotAcceptReason` (one pin) says why: `NOT_ONLINE`, `KYC_REQUIRED`, `BANK_ACCOUNT_REQUIRED`, `COMMISSION_LIMIT_REACHED`, `JOB_LIMIT_REACHED`, `JOB_TOO_FAR`, `ACTIVE_JOB`.
+- Only paid requests offered to this rider appear, the same as the job list.
 
 ---
 
