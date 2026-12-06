@@ -602,7 +602,7 @@ In-app job earnings are fare minus commission. They're earned when a ride comple
 | `PAYOUT_KEY_REJECTED` | Check `FLW_SECRET_KEY` on Render |
 | `PAYOUT_BANK_DETAILS` | The rider's bank refused it; the rider fixes their account |
 
-**`status: "unsure"`:** the transfer request timed out, so it may or may not have gone. The jobs are held until you check:
+**`status: "unsure"`:** the transfer request timed out, so it may or may not have gone. The jobs are held until you check. The same applies to a withdrawal stuck in `processing` for over 10 minutes (the server stopped in the middle of it):
 
 **`POST /admin/rider-withdrawals/:id/resolve`**
 
@@ -612,7 +612,7 @@ In-app job earnings are fare minus commission. They're earned when a ride comple
 
 - **`sent: true`:** Flutterwave shows the transfer went. The jobs are marked paid.
 - **`sent: false`:** it didn't go. The money goes back into the rider's balance and they can withdraw again.
-- **Errors:** `400 SENT_REQUIRED` without a true/false `sent`; `400 NOT_UNSURE` for any other withdrawal.
+- **Errors:** `400 SENT_REQUIRED` without a true/false `sent`; `400 NOT_UNSURE` for any other withdrawal (or one in `processing` for under 10 minutes).
 
 ### Company payouts
 

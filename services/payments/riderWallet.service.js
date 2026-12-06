@@ -101,7 +101,23 @@ export const creditRiderBalance = async (paymentId) => {
     { new: true }
   );
   if (!p) return { success: false, skipped: true, error: "Not eligible (unpaid, refunded, or already in the balance or paid)" };
-  return { success: true, held: true, status: "available", amount: shareOf(p), commissionDeducted: 0, payee: "driver", settledAt: null, transferId: null };
+
+  // Commission the rider owes is settled from the balance straight away, so the
+  // debt doesn't build up (and block them) while the money waits to be withdrawn.
+  let deducted = 0;
+  if (p.driverId) {
+    const prior = Math.max(0, p.metadata?.priorCommissionDeducted || 0);
+    deducted = await reserveCommission(p.driverId, shareOf(p));
+    if (deducted) {
+      await allocateRecovered(p.driverId, deducted, "payout", { payoutPaymentId: p._id });
+      await Payment.updateOne(
+        { _id: p._id },
+        { $set: { "metadata.priorCommissionDeducted": prior + deducted, "metadata.commissionDeducted": prior + deducted } }
+      );
+      p.metadata.priorCommissionDeducted = prior + deducted;
+    }
+  }
+  return { success: true, held: true, status: "available", amount: shareOf(p), commissionDeducted: deducted, payee: "driver", settledAt: null, transferId: null };
 };
 
 /** The rider's balance and whether they can withdraw it now. */
@@ -261,7 +277,7 @@ export const withdrawEarnings = async (driver) => {
 
   if (deducted) await allocateRecovered(driver._id, deducted, "payout", { earningsWithdrawalId: w._id });
   await markJobsPaid(claimed, deducted, reference, result.data.transferCode, w._id);
-  await RiderWithdrawal.updateOne({ _id: w._id }, {
+  await RiderWithdrawal.updateOne({ _id: w._id, status: "processing" }, {
     $set: {
       amount: total, jobs: claimed.length, paymentIds: claimed.map((p) => p._id), commissionDeducted: deducted, amountSent: send,
       status: "paid", reference, transferId: result.data.transferCode, completedAt: new Date(),
@@ -372,8 +388,25 @@ export const markWithdrawalFailedAtBank = async (reference, reason) => {
  * sent=true: it went, mark the jobs paid. sent=false: it didn't, back to the balance.
  */
 export const resolveUnsureWithdrawal = async (withdrawalId, sent, adminUserId) => {
-  const w = await RiderWithdrawal.findOne({ _id: withdrawalId, kind: "earnings", status: "unsure" });
-  if (!w) throw new WalletError("Only earnings withdrawals waiting for a check can be resolved", 400, "NOT_UNSURE");
+  if (!mongoose.Types.ObjectId.isValid(String(withdrawalId))) throw new WalletError("Withdrawal not found", 404, "NOT_FOUND");
+  const w = await RiderWithdrawal.findOne({
+    _id: withdrawalId,
+    kind: "earnings",
+    $or: [
+      { status: "unsure" },
+      // The server stopped in the middle of one: it may or may not have gone.
+      { status: "processing", createdAt: { $lte: new Date(Date.now() - 10 * 60000) } },
+    ],
+  });
+  if (!w) throw new WalletError("Only earnings withdrawals waiting for a check (unsure, or stuck for 10+ minutes) can be resolved", 400, "NOT_UNSURE");
+  if (w.status === "processing") {
+    // Fill in what the stuck one claimed, so it can be settled like an unsure one.
+    const claimed = await Payment.find({ "metadata.withdrawalId": w._id }).select("companyAmount metadata.priorCommissionDeducted").lean();
+    w.amount = Math.round(claimed.reduce((a, p) => a + shareOf(p), 0));
+    w.jobs = claimed.length;
+    w.paymentIds = claimed.map((p) => p._id);
+    w.reference = w.reference || `RIDERR-EARN-${w._id}`;
+  }
   if (sent) {
     const claimed = await Payment.find({ "metadata.withdrawalId": w._id, "metadata.payoutStatus": "processing" })
       .select("companyAmount metadata.priorCommissionDeducted").sort({ createdAt: 1 }).lean();
