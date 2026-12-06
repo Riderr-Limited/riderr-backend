@@ -16,6 +16,7 @@ import { visibleToDriverFilter, isOfferedTo, onDriverRejected } from "../service
 import { getActiveJob, getActiveJobs, activeJobBlock, riderBusyBlock, capacityBlock, stackingContext, jobCapacityProblem, maxActiveJobs, stackRadiusKm } from "../services/rider/activeJob.service.js";
 import { verifyHandover, handoverErrorResponse } from "../services/delivery/handover.service.js";
 import { notOnHold } from "../services/delivery/scheduled.service.js";
+import { openRequestsQuery, radiusFromQuery } from "../services/delivery/openRequests.service.js";
 
 /**
  * UTILITY FUNCTIONS
@@ -870,7 +871,8 @@ export const getDeliveryRequests = async (req, res) => {
       });
     }
 
-    const { lat, lng, radius = 10 } = req.query;
+    const { lat, lng } = req.query;
+    const radius = radiusFromQuery(req.query.radius ?? req.query.radiusKm); // default 25 km
 
     // Use driver's current location if not provided
     const latitude = lat ? parseFloat(lat) : driver.currentLocation?.lat;
@@ -885,10 +887,8 @@ export const getDeliveryRequests = async (req, res) => {
 
     // Find available deliveries
     const deliveries = await Delivery.find({
-      status: "created",
-      ...notOnHold(),
-      driverId: null, // matches missing too (re-dispatched deliveries)
-      ...visibleToDriverFilter(driver._id),
+      // Paid (or older cash), offered to this rider, not declined by them.
+      ...openRequestsQuery(driver._id),
     })
       .populate("customerId", "name rating")
       .sort({ createdAt: -1 })
@@ -2846,7 +2846,8 @@ export const getNearbyDeliveryRequests = async (req, res) => {
     }
 
     // Get driver's location
-    const { lat, lng, maxDistance = 10 } = req.query;
+    const { lat, lng } = req.query;
+    const maxDistance = radiusFromQuery(req.query.maxDistance ?? req.query.radiusKm); // default 25 km
 
     let latitude, longitude;
 
@@ -2865,10 +2866,8 @@ export const getNearbyDeliveryRequests = async (req, res) => {
 
     // Find available deliveries that don't have a driver yet
     const deliveries = await Delivery.find({
-      status: "created",
-      ...notOnHold(),
-      driverId: null, // matches missing too (re-dispatched deliveries)
-      ...visibleToDriverFilter(driver._id),
+      // Paid (or older cash), offered to this rider, not declined by them.
+      ...openRequestsQuery(driver._id),
     })
       .populate("customerId", "name phone avatarUrl rating")
       .sort({ createdAt: -1 })

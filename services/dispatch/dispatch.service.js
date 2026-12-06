@@ -36,7 +36,7 @@ export const dispatchConfig = () => {
   const total = weights.distance + weights.rating + weights.reliability || 1;
   return {
     enabled: process.env.DISPATCH_PRIORITY_ENABLED !== "false",
-    radiusKm: num(process.env.DISPATCH_RADIUS_KM, 10),
+    radiusKm: num(process.env.DISPATCH_RADIUS_KM, num(process.env.RIDER_REQUEST_RADIUS_KM, 25)),
     waveSizes: String(process.env.DISPATCH_WAVE_SIZES || "3,5")
       .split(",")
       .map((n) => parseInt(n, 10))

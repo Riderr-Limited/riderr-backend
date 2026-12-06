@@ -10,6 +10,7 @@ import { periodRange } from "../services/payments/earnings.service.js";
 import * as schedule from "../services/rider/schedule.service.js";
 import * as incentives from "../services/rider/incentives.service.js";
 import { RiderError } from "../services/rider/schedule.service.js";
+import { listOpenRequests, radiusFromQuery } from "../services/delivery/openRequests.service.js";
 
 const fail = (res, error, label) => {
   if (error instanceof RiderError || error.statusCode) {
@@ -62,7 +63,13 @@ export const getRiderHotspots = riderHandler("Hotspots", async (driver, req) => 
   if (!Number.isFinite(lat) || !Number.isFinite(lng) || Math.abs(lat) > 90 || Math.abs(lng) > 180) {
     throw new RiderError("Send your location as lat and lng", 400, "LOCATION_REQUIRED");
   }
-  return getHotspots({ lat, lng, radiusKm: req.query.radiusKm, preferredZones: driver.work?.preferredZones || [] });
+  const radiusKm = radiusFromQuery(req.query.radiusKm); // default 25 km
+  const [map, requests] = await Promise.all([
+    getHotspots({ lat, lng, radiusKm, preferredZones: driver.work?.preferredZones || [] }),
+    // Live requests on the same map, each with an accept action.
+    listOpenRequests(driver, { lat, lng, radiusKm }),
+  ]);
+  return { ...map, requests };
 });
 
 export const getWorkSchedule = riderHandler("Schedule", (driver) => schedule.getWorkSettings(driver));

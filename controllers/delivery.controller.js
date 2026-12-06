@@ -19,6 +19,7 @@ import { getActiveJob, getActiveJobs, activeJobBlock, riderBusyBlock, capacityBl
 import { verifyHandover, handoverErrorResponse, newHandoverCodes, getHandoverCodes } from "../services/delivery/handover.service.js";
 import { scheduleFromBooking, notOnHold, listMarketplace, claimScheduled, unclaimScheduled, listMyScheduled } from "../services/delivery/scheduled.service.js";
 import { getRoute } from "../services/maps/routing.service.js";
+import { openRequestsQuery, radiusFromQuery, requestRadiusKm, isPayable } from "../services/delivery/openRequests.service.js";
 
 // Notify all admin users
 const notifyAdmins = async (title, message, data = {}) => {
@@ -363,7 +364,8 @@ export const getNearbyDeliveryRequests = async (req, res) => {
       });
     }
 
-    const { lat, lng, maxDistance = 10 } = req.query;
+    const { lat, lng } = req.query;
+    const maxDistance = radiusFromQuery(req.query.maxDistance ?? req.query.radiusKm); // default 25 km
 
     let latitude, longitude;
 
@@ -385,10 +387,8 @@ export const getNearbyDeliveryRequests = async (req, res) => {
 
     //  STEP 1: Get all available deliveries with basic filters
     const deliveries = await Delivery.find({
-      status: "created",
-      ...notOnHold(),
-      driverId: null, // matches missing too (re-dispatched deliveries)
-      ...visibleToDriverFilter(driver._id),
+      // Paid (or older cash), offered to this rider, not declined by them.
+      ...openRequestsQuery(driver._id),
     })
       .populate("customerId", "name phone avatarUrl rating")
       .sort({ createdAt: -1 })
@@ -422,34 +422,10 @@ export const getNearbyDeliveryRequests = async (req, res) => {
         }
       }
 
-      //  CHECK 3: Payment method validation - UPDATED TO INCLUDE BANK TRANSFERS
+      //  CHECK 3: Payment (the query already keeps paid / older cash only)
       const paymentMethod = delivery.payment?.method;
       const paymentStatus = delivery.payment?.status;
-      
-      console.log(` Delivery ${delivery._id}: method=${paymentMethod}, status=${paymentStatus}`);
-      
-      let shouldSkip = false;
-      
-      if (paymentMethod === 'cash') {
-        // Cash payments are always OK regardless of status
-        console.log(` Cash payment - OK to show`);
-      } else if (['card', 'bank_transfer', 'bank', 'online'].includes(paymentMethod)) {
-        //  UPDATED: Non-cash payments (card AND bank transfer) must be paid
-        if (paymentStatus !== 'paid') {
-          console.log(` ${paymentMethod} payment not paid (status: ${paymentStatus}) - skipping`);
-          shouldSkip = true;
-        } else {
-          console.log(` ${paymentMethod} payment is paid - OK to show`);
-        }
-      } else {
-        // Unknown payment method - skip to be safe
-        console.log(` Unknown payment method: ${paymentMethod} - skipping`);
-        shouldSkip = true;
-      }
-      
-      if (shouldSkip) {
-        continue;
-      }
+      if (!isPayable(delivery)) continue;
 
       //  CHECK 4: Distance validation
       const distance = calculateDistance(
@@ -2397,7 +2373,7 @@ export const calculateDeliveryFare = async (req, res) => {
             driverLng
           );
 
-          if (distanceToPickup <= 10) {
+          if (distanceToPickup <= requestRadiusKm()) {
             return {
               _id: driver._id,
               distance: parseFloat(distanceToPickup.toFixed(2)),
