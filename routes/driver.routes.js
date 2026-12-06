@@ -38,7 +38,8 @@ import upload, { handleUploadError } from '../middlewares/upload.middleware.js';
 import { validateObjectIds } from "../middlewares/validateObjectIds.js";
 import {
   getRiderDashboard, updateGoals, getRiderHotspots, getWorkSchedule, updateWorkSchedule, updateWorkZones,
-  pauseWork, resumeWork, getRiderIncentives, getRiderRewards, withdrawRiderRewards, getRiderReferral, getRiderPerformance,
+  pauseWork, resumeWork, getRiderIncentives, getRiderRewards, withdrawRiderRewards,
+  getEarningsBalance, withdrawEarnings, listEarningsWithdrawals, getRiderReferral, getRiderPerformance,
 } from "../controllers/riderPrograms.controller.js";
 
 const router = express.Router();
@@ -199,6 +200,24 @@ router.post('/deliveries/reject/:deliveryId', rejectDelivery);
  *     summary: "Each job with fare, commission, earnings and payout status. Query: page, limit, type=delivery|ride, method=cash|app, period or startDate+endDate"
  */
 router.get('/earnings/history', getDriverEarningsHistory);
+/**
+ * @swagger
+ * /driver/earnings/balance:
+ *   get:
+ *     tags: [Driver]
+ *     summary: "Job earnings in the rider's Riderr balance, what can be withdrawn now, and why not (blockedReason)"
+ * /driver/earnings/withdraw:
+ *   post:
+ *     tags: [Driver]
+ *     summary: "Send the whole earnings balance to the rider's bank account (individual riders). Errors: BANK_ACCOUNT_REQUIRED, BELOW_MINIMUM, WITHDRAWAL_IN_PROGRESS, WITHDRAWAL_FAILED, INDIVIDUAL_ONLY"
+ * /driver/earnings/withdrawals:
+ *   get:
+ *     tags: [Driver]
+ *     summary: "The rider's earnings withdrawals, newest first. Query page, limit"
+ */
+router.get('/earnings/balance', getEarningsBalance);
+router.post('/earnings/withdraw', withdrawEarnings);
+router.get('/earnings/withdrawals', listEarningsWithdrawals);
 router.get('/earnings', getDriverEarnings);
 router.get('/stats', getDriverStats);
 router.put('/settings', updateDriverSettings);

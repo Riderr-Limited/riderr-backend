@@ -161,13 +161,14 @@ There are two kinds of rider:
 
 **Use the Flutterwave checkout page for everything** (deliveries, rides, errands). Card numbers never touch the website or Riderr's servers, and the customer can pay by **card, bank transfer, OPay or USSD**.
 
-1. `POST /payments/checkout` with exactly one of `{ "deliveryId" }`, `{ "rideId" }` or `{ "errandId" }`, plus `"redirectUrl": "https://riderr.ng/app/payment-done"`.
+1. `POST /payments/checkout` with exactly one of `{ "deliveryId" }`, `{ "rideId" }` or `{ "errandId" }`, plus `"redirectUrl": "https://riderr.ng/app/payment-done"`. For a delivery, use `data.deliveryId` from `POST /deliveries/request` (or send `{ "reference": data.payment.reference }`).
 2. Response: `{ link, reference, amount, currency, channels, expiresAt }`. **Redirect the browser to `link`** (`window.location.href = link`).
 3. Flutterwave sends the customer back to `redirectUrl` with `?status=...&tx_ref=...`. On that page, poll `GET /payments/status/:reference` every 3-5 seconds until it's paid (up to a minute), then open the booking. Don't trust `status` in the URL on its own.
 
 - `redirectUrl` must be on `riderr.ng` (or `localhost` for development); anything else is ignored.
 - Calling it again (the customer came back without paying) gives a fresh link for the same payment.
 - Errors: `JOB_REQUIRED`, `NO_PAYMENT`/`404`, `JOB_CANCELLED`, `ALREADY_PAID`, `503 CHECKOUT_UNAVAILABLE`.
+- **Fare quote:** call `POST /deliveries/calculate-fare` only after a drop-off is chosen. `400 LOCATIONS_TOO_CLOSE` means pickup and drop-off are under 100 m apart.
 - Full response example: [RIDERR_APP_API.md](RIDERR_APP_API.md#paying-the-checkout-page-card-bank-transfer-opay-ussd).
 - The older endpoints (`/payments/charge-card`, `/payments/initiate-bank-transfer`) still work for a rider's commission payment, but customers should use the checkout page.
 
@@ -259,6 +260,7 @@ The website currently uses `/driver/deliveries/start/:id` and `/driver/deliverie
 | Screen | Endpoints |
 |---|---|
 | Earnings dashboard | `GET /driver/dashboard`, `PUT /driver/goals`, `GET /driver/earnings/history` |
+| Withdraw earnings (individual riders) | `GET /driver/earnings/balance`, `POST /driver/earnings/withdraw`, `GET /driver/earnings/withdrawals`. Earnings stay in the balance until the rider withdraws them ([details](RIDERR_APP_API.md#withdrawing-earnings-individual-riders)) |
 | Commission owed | `GET /driver/commission`, `POST /driver/commission/pay` |
 | Bonuses | `GET /driver/incentives`, `GET /driver/rewards`, `POST /driver/rewards/withdraw`, `GET /driver/referral` |
 | Demand map | `GET /driver/hotspots?lat=&lng=` (draw `heatmap` and the zone `bounds` with Google Maps or Leaflet) |

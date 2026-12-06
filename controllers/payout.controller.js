@@ -5,7 +5,7 @@ import Driver from "../models/riders.models.js";
 import { resolveAccountNumber } from "../utils/flutterwave.js";
 import { nameMatchScore } from "../services/kyc/kyc.service.js";
 import Payment from "../models/payments.models.js";
-import { payoutPayment } from "../services/payments/payout.service.js";
+import { getRiderBalance } from "../services/payments/riderWallet.service.js";
 
 const mask = (n) => (n ? `******${String(n).slice(-4)}` : null);
 
@@ -78,39 +78,21 @@ export const setMyBankAccount = async (req, res) => {
     driver.bankDetails = { accountName, accountNumber: String(accountNumber), bankName: bankName || "", bankCode: String(bankCode), verified: true };
     await driver.save();
 
-    // Pay out anything that was waiting for a bank account.
-    let paidOut = 0;
-    let paidOutAmount = 0;
-    if (!driver.companyId) {
-      const waiting = await Payment.find({
-        driverId: driver._id,
-        status: "successful",
-        paymentMethod: { $ne: "cash" },
-        "escrowDetails.settledToCompany": { $ne: true },
-        "metadata.payoutStatus": "failed",
-        // A timed-out transfer may have gone through: an admin checks those.
-        "metadata.payoutFailureCode": { $ne: "PAYOUT_TIMEOUT" }
-      }).select("_id");
-      for (const p of waiting) {
-        const r = await payoutPayment(p._id, driver);
-        if (r.success) {
-          paidOut++;
-          paidOutAmount += r.amount || 0;
-        }
-      }
-    }
+    // Nothing is sent automatically: the rider withdraws their balance.
+    const balance = driver.companyId ? null : await getRiderBalance(driver);
 
     res.status(200).json({
       success: true,
-      message: paidOut ? `Bank account saved. ${paidOut} pending payout(s) sent.` : "Bank account saved",
+      message: balance?.canWithdraw
+        ? `Bank account saved. You can withdraw ${balance.withdrawable.toLocaleString()} from Earnings.`
+        : "Bank account saved",
       data: {
         bankName: bankName || "",
         bankCode,
         accountName,
         accountNumber: mask(accountNumber),
         verified: true,
-        pendingPayoutsSent: paidOut,
-        pendingPayoutsAmount: paidOutAmount
+        balance
       }
     });
   } catch (error) {

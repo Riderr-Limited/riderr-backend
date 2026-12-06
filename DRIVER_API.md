@@ -343,10 +343,10 @@ Individual riders are paid straight into their own account. Until they add one, 
 
 Save response:
 ```json
-{ "success": true, "message": "Bank account saved. 1 pending payout(s) sent.", "data": { "bankName": "GTBank", "bankCode": "058", "accountName": "AMINA BELLO YUSUF", "accountNumber": "******7890", "verified": true, "pendingPayoutsSent": 1, "pendingPayoutsAmount": 850 } }
+{ "success": true, "message": "Bank account saved. You can withdraw 850 from Earnings.", "data": { "bankName": "GTBank", "bankCode": "058", "accountName": "AMINA BELLO YUSUF", "accountNumber": "******7890", "verified": true, "balance": { "available": 850, "withdrawable": 850, "canWithdraw": true } } }
 ```
 
-Any payouts that were waiting for an account are sent straight away.
+Nothing is sent automatically. `data.balance` shows what the rider can withdraw ([section 15](#15-getting-paid-cash-and-commission)); it's `null` for company riders.
 
 ---
 
@@ -602,10 +602,10 @@ Rides are paid in the app before they're offered.
 All new jobs are paid in the app (card, bank transfer, OPay or USSD); there is no cash on delivery.
 
 **In-app jobs:**
-- **Payout:** Riderr keeps its commission, and the rest is **sent to the bank automatically**. For rides, that happens when the trip completes; for deliveries, when the customer confirms.
-- **Where it goes:** individual riders are paid to their own account; company riders' earnings go to the company.
-- **Nothing to withdraw:** the money arrives on its own.
-- **Failed payouts:** Riderr retries them.
+- **Commission:** Riderr keeps its commission; the rest is the rider's. It's earned when a ride completes, or when the customer confirms a delivery or errand.
+- **Individual riders:** the money goes into their **Riderr balance**. They **withdraw it** to their own bank account when they want: `GET /driver/earnings/balance`, then `POST /driver/earnings/withdraw`. Full details: [RIDERR_APP_API.md, Withdrawing earnings](RIDERR_APP_API.md#withdrawing-earnings-individual-riders).
+- **Company riders:** earnings are paid to the company automatically; there is nothing to withdraw (`INDIVIDUAL_ONLY`).
+- **Errand item money** is still sent to the rider's bank when they start the errand, so they can buy the items.
 
 **Older cash jobs** (and any amount a rider owes, such as unused errand money kept):
 - **The fare:** the rider keeps the whole fare.

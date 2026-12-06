@@ -910,7 +910,7 @@ export const completeRide = async (req, res) => {
         payout = { method: 'cash', commissionOwed: cash?.platformFee ?? null };
       } else {
         const r = await payoutRide(ride._id, driver);
-        payout = { method: ride.payment?.method, status: r.success ? 'paid' : 'pending', amount: r.amount, commissionDeducted: r.commissionDeducted || 0, error: r.success ? undefined : r.error, requiresAction: r.requiresAction };
+        payout = { method: ride.payment?.method, status: r.held ? 'in_rider_balance' : r.success ? 'paid' : 'pending', amount: r.amount, commissionDeducted: r.commissionDeducted || 0, error: r.success ? undefined : r.error, requiresAction: r.requiresAction };
         if (!r.success && r.requiresAction === 'rider_add_bank_account') {
           await sendNotification({
             userId: driverUser._id,

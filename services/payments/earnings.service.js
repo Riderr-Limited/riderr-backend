@@ -6,8 +6,9 @@
 //   commission      Riderr's share (platformFee)
 //   riderShare      fare - commission (Payment.companyAmount)
 //
-// In-app jobs: the rider's share is paid out to their bank account (or their
-// company's, for company riders), minus any cash commission they owe.
+// In-app jobs: an individual rider's share goes into their Riderr balance and
+// they withdraw it (riderWallet.service.js); a company rider's share is paid
+// to the company. Any cash commission owed is deducted when the money is sent.
 // Cash jobs: the rider collected the whole fare in cash and owes the commission.
 import mongoose from "mongoose";
 import Payment from "../../models/payments.models.js";
@@ -55,6 +56,17 @@ const jobMatch = (driverId, { from, to } = {}) => ({
 const isCash = { $eq: ["$paymentMethod", "cash"] };
 const payoutIs = (s) => ({ $eq: [{ $ifNull: ["$metadata.payoutStatus", "none"] }, s] });
 const sumIf = (cond, value) => ({ $sum: { $cond: [cond, value, 0] } });
+// In an individual rider's balance: added after the job, or an older automatic
+// payout that failed (a timed-out one is being checked instead).
+const inBalance = {
+  $and: [
+    { $eq: [{ $ifNull: ["$companyId", null] }, null] },
+    { $or: [
+      payoutIs("available"),
+      { $and: [payoutIs("failed"), { $ne: [{ $ifNull: ["$metadata.payoutFailureCode", ""] }, "PAYOUT_TIMEOUT"] }] },
+    ] },
+  ],
+};
 const round = (n) => Math.round((n || 0) * 100) / 100;
 
 /** Totals, daily breakdown and payout position for one rider. */
@@ -79,8 +91,10 @@ export const getRiderEarnings = async (driver, range = {}) => {
               paidOut: sumIf({ $and: [{ $not: [isCash] }, payoutIs("paid")] }, { $ifNull: ["$metadata.amountTransferred", "$companyAmount"] }),
               deductedFromPayouts: sumIf({ $and: [{ $not: [isCash] }, payoutIs("paid")] }, { $ifNull: ["$metadata.commissionDeducted", 0] }),
               payoutProcessing: sumIf({ $and: [{ $not: [isCash] }, payoutIs("processing")] }, "$companyAmount"),
-              payoutFailed: sumIf({ $and: [{ $not: [isCash] }, payoutIs("failed")] }, "$companyAmount"),
-              payoutFailedJobs: sumIf({ $and: [{ $not: [isCash] }, payoutIs("failed")] }, 1),
+              inBalance: sumIf({ $and: [{ $not: [isCash] }, inBalance] }, "$companyAmount"),
+              inBalanceJobs: sumIf({ $and: [{ $not: [isCash] }, inBalance] }, 1),
+              payoutFailed: sumIf({ $and: [{ $not: [isCash] }, payoutIs("failed"), { $not: [inBalance] }] }, "$companyAmount"),
+              payoutFailedJobs: sumIf({ $and: [{ $not: [isCash] }, payoutIs("failed"), { $not: [inBalance] }] }, 1),
               awaitingCompletion: sumIf({ $and: [{ $not: [isCash] }, payoutIs("none")] }, "$companyAmount"),
 
               cashJobs: sumIf(isCash, 1),
@@ -125,6 +139,8 @@ export const getRiderEarnings = async (driver, range = {}) => {
       earned: n("appShare"),
       paidToBank: n("paidOut"),
       commissionDeductedFromPayouts: n("deductedFromPayouts"),
+      inBalance: n("inBalance"),
+      inBalanceJobs: t.inBalanceJobs || 0,
       beingSent: n("payoutProcessing"),
       failed: n("payoutFailed"),
       failedJobs: t.payoutFailedJobs || 0,
@@ -152,8 +168,12 @@ export const getRiderEarnings = async (driver, range = {}) => {
   };
 };
 
+const isInBalance = (p) =>
+  !p.companyId && (p.metadata?.payoutStatus === "available" || (p.metadata?.payoutStatus === "failed" && p.metadata?.payoutFailureCode !== "PAYOUT_TIMEOUT"));
+
 const payoutLabel = (p) => {
   if (p.paymentMethod === "cash") return "cash_collected";
+  if (isInBalance(p)) return "in_balance";
   return p.metadata?.payoutStatus || "awaiting_customer_confirmation";
 };
 
@@ -172,7 +192,7 @@ export const getRiderEarningsHistory = async (driver, { page = 1, limit = 20, ty
       .sort({ paidAt: -1, createdAt: -1 })
       .skip((page - 1) * limit)
       .limit(limit)
-      .select("amount platformFee companyAmount paymentMethod paidAt createdAt deliveryId rideId metadata.payoutStatus metadata.payoutError metadata.payoutRequiresAction metadata.payoutFailureCode metadata.payoutFailureMessage metadata.payoutNextRetryAt metadata.amountTransferred metadata.commissionDeducted metadata.settlementReference metadata.commissionStatus metadata.commissionOwed metadata.commissionPaid metadata.payee escrowDetails.settlementDate")
+      .select("amount platformFee companyAmount companyId paymentMethod paidAt createdAt deliveryId rideId metadata.payoutStatus metadata.payoutError metadata.payoutRequiresAction metadata.payoutFailureCode metadata.payoutFailureMessage metadata.payoutNextRetryAt metadata.amountTransferred metadata.commissionDeducted metadata.settlementReference metadata.commissionStatus metadata.commissionOwed metadata.commissionPaid metadata.payee escrowDetails.settlementDate")
       .lean(),
     Payment.countDocuments(match),
   ]);
@@ -215,13 +235,14 @@ export const getRiderEarningsHistory = async (driver, { page = 1, limit = 20, ty
               commissionDeducted: p.metadata?.commissionDeducted || 0,
               sentAt: p.escrowDetails?.settlementDate || null,
               reference: p.metadata?.settlementReference || null,
-              problem: p.metadata?.payoutStatus === "failed"
+              withdraw: isInBalance(p) ? "POST /api/driver/earnings/withdraw" : null,
+              problem: p.metadata?.payoutStatus === "failed" && !isInBalance(p)
                 ? (p.metadata?.payoutFailureMessage ||
                    (p.metadata?.payoutRequiresAction === "rider_add_bank_account" ? "Add your bank account to receive this payout" : "This payout didn't go through. We'll try again automatically."))
                 : null,
-              problemCode: p.metadata?.payoutStatus === "failed" ? p.metadata?.payoutFailureCode || "PAYOUT_FAILED" : null,
-              action: p.metadata?.payoutStatus === "failed" ? p.metadata?.payoutRequiresAction || null : null,
-              nextRetryAt: p.metadata?.payoutStatus === "failed" ? p.metadata?.payoutNextRetryAt || null : null,
+              problemCode: p.metadata?.payoutStatus === "failed" && !isInBalance(p) ? p.metadata?.payoutFailureCode || "PAYOUT_FAILED" : null,
+              action: p.metadata?.payoutStatus === "failed" && !isInBalance(p) ? p.metadata?.payoutRequiresAction || null : null,
+              nextRetryAt: p.metadata?.payoutStatus === "failed" && !isInBalance(p) ? p.metadata?.payoutNextRetryAt || null : null,
             },
       };
     }),

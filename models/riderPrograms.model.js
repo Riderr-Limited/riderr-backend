@@ -79,10 +79,19 @@ riderRewardSchema.index({ driverId: 1, incentiveId: 1, periodKey: 1 }, { unique:
 const riderWithdrawalSchema = new mongoose.Schema(
   {
     driverId: { type: ObjectId, ref: "Driver", required: true, index: true },
-    amount: { type: Number, required: true }, // rewards claimed
+    // "bonus": rewards (POST /driver/rewards/withdraw); "earnings": job
+    // earnings the rider asked for (POST /driver/earnings/withdraw).
+    kind: { type: String, enum: ["bonus", "earnings"], default: "bonus", index: true },
+    amount: { type: Number, required: true }, // rewards or earnings claimed
+    jobs: { type: Number, default: 0 }, // earnings: how many jobs it covers
+    paymentIds: [{ type: ObjectId, ref: "Payment" }], // earnings: the jobs' payments
     commissionDeducted: { type: Number, default: 0 },
     amountSent: { type: Number, default: 0 },
-    status: { type: String, enum: ["processing", "paid", "failed"], default: "processing" },
+    // unsure: the transfer timed out and may have gone; an admin checks Flutterwave.
+    status: { type: String, enum: ["processing", "paid", "failed", "unsure"], default: "processing" },
+    failureCode: String,
+    confirmedAt: Date, // Flutterwave's webhook confirmed the transfer
+    resolvedBy: { type: ObjectId, ref: "User" }, // admin who settled an "unsure" one
     reference: String,
     transferId: String,
     error: String,

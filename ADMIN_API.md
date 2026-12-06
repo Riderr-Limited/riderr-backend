@@ -58,6 +58,7 @@ These need a person. Put them on the dashboard home page, each with a count badg
 | Deliveries with no rider | `GET /admin/deliveries?status=created` | Assign a rider ([7](#7-deliveries)) |
 | Open support tickets | `GET /admin/support-tickets?status=open` | Reply ([13](#13-support-tickets-and-chat)) |
 | Failed bonus withdrawals | `GET /admin/rider-withdrawals?status=failed` | Check the rider's bank account; they can retry |
+| Withdrawals to check | `GET /admin/rider-withdrawals?status=unsure&kind=earnings` | Check Flutterwave, then resolve ([11](#11-rider-payouts)) |
 
 Admins also get push notifications for:
 - every new delivery;
@@ -528,6 +529,8 @@ This marks the payment (and the delivery or ride) as refunded and notifies the c
 **Notes:**
 - **Pending refunds:** a payment with a refund pending is never paid out to a rider.
 - **Already paid out:** a payment already paid out can't be refunded here. Recover the money from the rider or company first.
+- **In the rider's balance:** a completed job whose earnings are in the rider's balance is refused with `400 IN_RIDER_BALANCE`. To refund anyway, and take the money out of the rider's balance, send `"takeFromRiderBalance": true`.
+- **Being withdrawn:** `409 PAYOUT_IN_PROGRESS`; try again in a few minutes.
 - **Older route:** `POST /admin/payments/:paymentId/refund { amount, reason, reference }` records a refund the same way as `/complete`.
 - **Neither route moves money;** step 2 does.
 
@@ -580,10 +583,38 @@ Records commission a rider paid Riderr outside the app. It's capped at what they
 
 ## 11. Rider payouts
 
-In-app job earnings (fare minus commission) are sent automatically by Flutterwave transfer:
-- **Who gets paid:** individual riders are paid to their own bank account; company riders' earnings go to the company.
-- **When:** for rides, when the trip completes. For deliveries, when the customer confirms.
-- **Once only:** each payout can only be sent once.
+In-app job earnings are fare minus commission. They're earned when a ride completes, or when the customer confirms a delivery or errand.
+- **Individual riders:** the money goes into the rider's **Riderr balance**. Nothing is sent until the rider withdraws (`POST /driver/earnings/withdraw`); then the whole balance goes in **one** Flutterwave transfer.
+- **Company riders:** the company is paid automatically by Flutterwave transfer, as before.
+- **Once only:** each job's money can only be sent once.
+
+### Rider withdrawals
+
+**`GET /admin/rider-withdrawals?kind=earnings|bonus&status=processing|paid|failed|unsure`** lists withdrawals with the rider's name and phone, `amount`, `jobs`, `commissionDeducted`, `amountSent`, `bank` (last 4 digits), `failureCode` and `error`.
+
+**When a withdrawal fails,** the money stays in the rider's balance and they can try again. If the cause is on Riderr's side, admins get a "Rider payouts are failing" notification:
+
+| `failureCode` | Fix |
+|---|---|
+| `PAYOUT_BALANCE_LOW` | Fund the NGN payout balance in Flutterwave (or settle collections to the Flutterwave balance) |
+| `PAYOUT_IP_NOT_WHITELISTED` | Add Render's outbound IPs in Flutterwave, or turn IP whitelisting off |
+| `PAYOUT_NOT_ENABLED` | Ask Flutterwave to enable transfers |
+| `PAYOUT_KEY_REJECTED` | Check `FLW_SECRET_KEY` on Render |
+| `PAYOUT_BANK_DETAILS` | The rider's bank refused it; the rider fixes their account |
+
+**`status: "unsure"`:** the transfer request timed out, so it may or may not have gone. The jobs are held until you check:
+
+**`POST /admin/rider-withdrawals/:id/resolve`**
+
+```json
+{ "sent": false }
+```
+
+- **`sent: true`:** Flutterwave shows the transfer went. The jobs are marked paid.
+- **`sent: false`:** it didn't go. The money goes back into the rider's balance and they can withdraw again.
+- **Errors:** `400 SENT_REQUIRED` without a true/false `sent`; `400 NOT_UNSURE` for any other withdrawal.
+
+### Company payouts
 
 ### `GET /admin/payouts?status=failed|processing&page=`
 
@@ -599,8 +630,10 @@ In-app job earnings (fare minus commission) are sent automatically by Flutterwav
 }
 ```
 
+This list is for company payouts (and older rider payouts from before withdrawals).
+
 **What `requiresAction` means:**
-- **`rider_add_bank_account`:** the payout is sent automatically once the rider adds a bank account.
+- **`rider_add_bank_account`:** older rider payout; it's in the rider's balance and they withdraw it once they add a bank account.
 - **`company_add_bank_account`:** the company needs to add its bank account.
 - **`null`:** fix the cause (for example, top up the Flutterwave balance), then retry.
 
@@ -610,7 +643,7 @@ In-app job earnings (fare minus commission) are sent automatically by Flutterwav
 {}
 ```
 
-Sends a failed payout again. Returns the transfer result.
+Sends a failed company payout again and returns the transfer result. For an individual rider's job, it puts the money back in the rider's balance instead (`data.held: true`); the rider withdraws it.
 
 **Payouts stuck in `processing`** (the server stopped in the middle of one):
 - **Check first:** in the Flutterwave dashboard, confirm that no transfer went out.

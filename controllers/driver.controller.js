@@ -1123,7 +1123,7 @@ export const acceptDelivery = async (req, res) => {
     // Link the delivery's payment to this rider (it may still name a rider
     // who accepted and then cancelled).
     await Payment.updateMany(
-      { deliveryId: delivery._id, status: { $in: ["pending", "successful"] }, "metadata.payoutStatus": { $nin: ["processing", "paid"] } },
+      { deliveryId: delivery._id, status: { $in: ["pending", "successful"] }, "metadata.payoutStatus": { $nin: ["processing", "paid", "available"] } },
       { $set: { driverId: driver._id, companyId: driver.companyId?._id || driver.companyId || null } },
       { session }
     );

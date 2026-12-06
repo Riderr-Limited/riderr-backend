@@ -3807,7 +3807,7 @@ const riderCancelDelivery = async (req, res, delivery, reason) => {
   );
   // The payment no longer belongs to this rider.
   await Payment.updateMany(
-    { deliveryId: delivery._id, driverId: driver._id, 'metadata.payoutStatus': { $nin: ['processing', 'paid'] } },
+    { deliveryId: delivery._id, driverId: driver._id, 'metadata.payoutStatus': { $nin: ['processing', 'paid', 'available'] } },
     { $set: { driverId: null, companyId: null } }
   );
 

@@ -11,6 +11,7 @@ import Driver from "../../models/riders.models.js";
 import { initiateTransfer } from "../../utils/flutterwave.js";
 import { reserveCommission, releaseCommission, allocateRecovered } from "./commission.service.js";
 import { classifyPayoutError, nextRetryAt, alertAdminsAboutPayouts, MAX_AUTO_RETRIES } from "./payoutIssues.service.js";
+import { paysRiderBalance, creditRiderBalance, markWithdrawalFailedAtBank } from "./riderWallet.service.js";
 
 export const platformFeePercent = (kind = "delivery") => {
   const specific = kind === "ride" ? parseFloat(process.env.RIDE_PLATFORM_FEE_PERCENTAGE) : NaN;
@@ -56,11 +57,22 @@ export const resolvePayee = async (driverOrId, { companyId } = {}) => {
 };
 
 /**
- * Transfer the payee's share for a successful in-app payment. Safe to call
- * more than once: only the first call moves money.
- * Returns { success, status, transferId, transferReference, error, requiresAction }.
+ * Pay the payee's share for a successful in-app payment. Safe to call more
+ * than once: only the first call moves money.
+ *   - Individual riders: the share goes into their Riderr balance and they
+ *     withdraw it when they want (riderWallet.service.js). Returns held: true.
+ *   - Companies: transferred to the company's bank account now.
+ * Returns { success, held, status, transferId, transferReference, error, requiresAction }.
  */
 export const payoutPayment = async (paymentId, driverOrId, { companyId } = {}) => {
+  const current = await Payment.findById(paymentId).select("driverId companyId").lean();
+  if (current && (await paysRiderBalance(current, driverOrId, companyId))) {
+    if (!current.driverId) {
+      const id = driverOrId?._id || driverOrId;
+      if (id) await Payment.updateOne({ _id: paymentId, driverId: null }, { $set: { driverId: id } });
+    }
+    return creditRiderBalance(paymentId);
+  }
   // Claim the payout atomically so two calls can't both transfer.
   const payment = await Payment.findOneAndUpdate(
     {
@@ -185,6 +197,7 @@ export const payoutPayment = async (paymentId, driverOrId, { companyId } = {}) =
  * Run by jobs/payoutRetry.js.
  */
 export const retryFailedPayouts = async ({ now = new Date(), limit = 50 } = {}) => {
+  // (Individual riders' failed payouts go back into their balance here.)
   const due = await Payment.find({
     status: "successful",
     "metadata.payoutStatus": "failed",
@@ -211,6 +224,8 @@ export const retryFailedPayouts = async ({ now = new Date(), limit = 50 } = {}) 
  */
 export const markTransferFailed = async (transferRef, reason) => {
   if (!transferRef) return null;
+  const w = await markWithdrawalFailedAtBank(transferRef, reason);
+  if (w) return w;
   const payment = await Payment.findOne({ "metadata.settlementReference": transferRef, "metadata.payoutStatus": "paid" });
   if (!payment) return null;
   const issue = classifyPayoutError(reason);
