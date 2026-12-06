@@ -458,6 +458,7 @@ Job earnings are **not** sent to the bank after each job. They go into the rider
 
 - **Enable the Withdraw button** with `canWithdraw`. When it's `false`, `blockedReason` says why: `BANK_ACCOUNT_REQUIRED`, `BELOW_MINIMUM`, `WITHDRAWAL_IN_PROGRESS` or `INDIVIDUAL_ONLY`.
 - **`withdrawable`** is what reaches the bank: `available` minus any commission the rider owes.
+- **Commission owed** (from older cash jobs or errand debt) is settled from new earnings as soon as they reach the balance, so the debt never blocks a rider who has money waiting.
 
 **`POST /driver/earnings/withdraw`** (no body) sends the whole balance in one transfer:
 
