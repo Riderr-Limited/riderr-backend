@@ -10,6 +10,7 @@ import Company from "../../models/company.models.js";
 import Driver from "../../models/riders.models.js";
 import { initiateTransfer } from "../../utils/flutterwave.js";
 import { reserveCommission, releaseCommission, allocateRecovered } from "./commission.service.js";
+import { classifyPayoutError, nextRetryAt, alertAdminsAboutPayouts, MAX_AUTO_RETRIES } from "./payoutIssues.service.js";
 
 export const platformFeePercent = (kind = "delivery") => {
   const specific = kind === "ride" ? parseFloat(process.env.RIDE_PLATFORM_FEE_PERCENTAGE) : NaN;
@@ -82,14 +83,28 @@ export const payoutPayment = async (paymentId, driverOrId, { companyId } = {}) =
 
   const fail = async (error, requiresAction) => {
     if (deducted) await releaseCommission(driverId, deducted);
+    const issue = classifyPayoutError(error, requiresAction);
+    const attempts = (payment.metadata?.payoutAttempts || 0) + 1;
+    const autoRetry = issue.retry && attempts < MAX_AUTO_RETRIES;
     await Payment.updateOne(
       { _id: payment._id },
       {
-        $set: { "metadata.payoutStatus": "failed", "metadata.payoutError": error, "metadata.payoutRequiresAction": requiresAction || null },
-        $push: { auditLog: { action: "payout_failed", timestamp: new Date(), details: { error } } }
+        $set: {
+          "metadata.payoutStatus": "failed",
+          "metadata.payoutError": error,
+          "metadata.payoutRequiresAction": issue.riderAction || requiresAction || null,
+          "metadata.payoutFailureCode": issue.code,
+          "metadata.payoutFailureMessage": issue.rider,
+          "metadata.payoutFailedAt": new Date(),
+          "metadata.payoutAttempts": attempts,
+          "metadata.payoutNextRetryAt": autoRetry ? nextRetryAt(attempts) : null,
+        },
+        $push: { auditLog: { action: "payout_failed", timestamp: new Date(), details: { error, code: issue.code, attempts } } }
       }
     );
-    return { success: false, error, requiresAction };
+    console.warn(` Payout failed (${issue.code}) for payment ${payment._id}: ${error}`);
+    alertAdminsAboutPayouts(issue).catch(() => {});
+    return { success: false, error, requiresAction: issue.riderAction || requiresAction, code: issue.code, message: issue.rider };
   };
 
   const payee = await resolvePayee(driverOrId || payment.driverId, { companyId: companyId || payment.companyId });
@@ -97,9 +112,12 @@ export const payoutPayment = async (paymentId, driverOrId, { companyId } = {}) =
     return fail(payee.error || "No payee", payee.type === "driver" ? "rider_add_bank_account" : "company_add_bank_account");
   }
 
-  // Take any commission the rider owes from cash jobs out of this payout.
-  deducted = await reserveCommission(driverId, payment.companyAmount);
-  const transferAmount = payment.companyAmount - deducted;
+  // Take any commission the rider owes out of this payout. If an earlier try
+  // already took some (and the bank then refused the transfer), don't take it again.
+  const already = Math.max(0, payment.metadata?.priorCommissionDeducted || 0);
+  const share = Math.max(0, payment.companyAmount - already);
+  deducted = await reserveCommission(driverId, share);
+  const transferAmount = share - deducted;
 
   const reference = `PAYOUT-${payment.paystackReference || payment._id}-${Date.now()}`;
   const job = payment.rideId ? `ride ${payment.rideId}` : `delivery ${payment.deliveryId}`;
@@ -129,10 +147,13 @@ export const payoutPayment = async (paymentId, driverOrId, { companyId } = {}) =
         "escrowDetails.paystackTransferId": result.data.transferCode,
         "metadata.payoutStatus": "paid",
         "metadata.payoutError": null,
+        "metadata.payoutFailureCode": null,
+        "metadata.payoutFailureMessage": null,
+        "metadata.payoutNextRetryAt": null,
         "metadata.settlementReference": result.data.reference,
         "metadata.settlementStatus": result.data.status,
         "metadata.payee": { type: payee.type, id: payee.id },
-        "metadata.commissionDeducted": deducted,
+        "metadata.commissionDeducted": already + deducted,
         "metadata.amountTransferred": transferAmount
       },
       $push: {
@@ -151,8 +172,71 @@ export const payoutPayment = async (paymentId, driverOrId, { companyId } = {}) =
     transferId: result.data.transferCode,
     transferReference: result.data.reference,
     amount: transferAmount,
-    commissionDeducted: deducted,
+    commissionDeducted: already + deducted,
     settledAt: new Date(),
     payee: payee.type
   };
+};
+
+
+/**
+ * Retry failed payouts that can be retried automatically (Riderr-side
+ * problems such as an empty payout balance), when their retry time comes.
+ * Run by jobs/payoutRetry.js.
+ */
+export const retryFailedPayouts = async ({ now = new Date(), limit = 50 } = {}) => {
+  const due = await Payment.find({
+    status: "successful",
+    "metadata.payoutStatus": "failed",
+    "metadata.payoutNextRetryAt": { $ne: null, $lte: now },
+    "escrowDetails.settledToCompany": { $ne: true },
+  })
+    .sort({ "metadata.payoutNextRetryAt": 1 })
+    .limit(limit)
+    .select("_id driverId companyId")
+    .lean();
+  let paid = 0;
+  let failed = 0;
+  for (const p of due) {
+    const r = await payoutPayment(p._id, p.driverId, { companyId: p.companyId });
+    if (r.success) paid++;
+    else if (!r.skipped) failed++;
+  }
+  return { due: due.length, paid, failed };
+};
+
+/**
+ * Flutterwave accepted a transfer, then the bank refused it (transfer.completed
+ * with status FAILED). Mark the payout failed again so it can be retried.
+ */
+export const markTransferFailed = async (transferRef, reason) => {
+  if (!transferRef) return null;
+  const payment = await Payment.findOne({ "metadata.settlementReference": transferRef, "metadata.payoutStatus": "paid" });
+  if (!payment) return null;
+  const issue = classifyPayoutError(reason);
+  const attempts = (payment.metadata?.payoutAttempts || 0) + 1;
+  const autoRetry = issue.retry && attempts < MAX_AUTO_RETRIES;
+  await Payment.updateOne(
+    { _id: payment._id, "metadata.payoutStatus": "paid" },
+    {
+      $set: {
+        "escrowDetails.settledToCompany": false,
+        "metadata.payoutStatus": "failed",
+        "metadata.payoutError": reason || "Transfer failed at the bank",
+        "metadata.payoutRequiresAction": issue.riderAction || null,
+        "metadata.payoutFailureCode": issue.code,
+        "metadata.payoutFailureMessage": issue.rider,
+        "metadata.payoutFailedAt": new Date(),
+        "metadata.payoutAttempts": attempts,
+        "metadata.payoutNextRetryAt": autoRetry ? nextRetryAt(attempts) : null,
+        // The commission taken from this payout stays taken; the retry sends the rest.
+        "metadata.priorCommissionDeducted": payment.metadata?.commissionDeducted || 0,
+        "metadata.amountTransferred": 0,
+      },
+      $push: { auditLog: { action: "payout_failed_at_bank", timestamp: new Date(), details: { transferRef, reason, code: issue.code } } },
+    }
+  );
+  console.warn(` Payout ${transferRef} failed at the bank (${issue.code}): ${reason}`);
+  alertAdminsAboutPayouts(issue).catch(() => {});
+  return { paymentId: payment._id, code: issue.code };
 };

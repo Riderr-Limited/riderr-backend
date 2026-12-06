@@ -8,6 +8,7 @@ import { completeManualRefund } from "../services/payments/refund.service.js";
 import { getCommissionSummary, settleCommissionManually } from "../services/payments/commission.service.js";
 import { payoutPayment } from "../services/payments/payout.service.js";
 import { createDedicatedVirtualAccount } from "../utils/flutterwave.js";
+import { classifyPayoutError } from "../services/payments/payoutIssues.service.js";
 
 const page = (q) => {
   const limit = Math.min(100, Math.max(1, parseInt(q.limit) || 20));
@@ -336,6 +337,11 @@ export const listPayouts = async (req, res) => {
           status: x.metadata?.payoutStatus,
           error: x.metadata?.payoutError || null,
           requiresAction: x.metadata?.payoutRequiresAction || null,
+          // Plain-words reason and what happens next.
+          code: x.metadata?.payoutFailureCode || null,
+          whatToDo: x.metadata?.payoutFailureCode ? classifyPayoutError(x.metadata?.payoutError, x.metadata?.payoutRequiresAction).admin || null : null,
+          attempts: x.metadata?.payoutAttempts || 0,
+          nextAutoRetryAt: x.metadata?.payoutNextRetryAt || null,
           startedAt: x.metadata?.payoutStartedAt
         })),
         pagination: { page: p, limit, total, pages: Math.ceil(total / limit) }

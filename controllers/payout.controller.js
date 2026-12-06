@@ -87,7 +87,9 @@ export const setMyBankAccount = async (req, res) => {
         status: "successful",
         paymentMethod: { $ne: "cash" },
         "escrowDetails.settledToCompany": { $ne: true },
-        "metadata.payoutStatus": "failed"
+        "metadata.payoutStatus": "failed",
+        // A timed-out transfer may have gone through: an admin checks those.
+        "metadata.payoutFailureCode": { $ne: "PAYOUT_TIMEOUT" }
       }).select("_id");
       for (const p of waiting) {
         const r = await payoutPayment(p._id, driver);

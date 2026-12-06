@@ -31,7 +31,7 @@ const paidInFull = (payment, gatewayData) => {
   return Number.isFinite(amount) && amount >= Math.round(payment.amount) && currency === "NGN";
 };
 const PLATFORM_FEE_PCT = parseFloat(process.env.PLATFORM_FEE_PERCENTAGE) || 10;
-import { splitAmount, payoutPayment } from "../services/payments/payout.service.js";
+import { splitAmount, payoutPayment, markTransferFailed } from "../services/payments/payout.service.js";
 import { recordCashCommission, recordCashDelivery } from "../services/payments/commission.service.js";
 import { markRefundPending } from "../services/payments/refund.service.js";
 import Ride from "../models/ride.model.js";
@@ -2089,6 +2089,10 @@ export const handlePaystackWebhook = async (req, res) => {
     }
 
     //  Transfer success 
+    // Transfer refused by the bank after Flutterwave accepted it: retry later.
+    if (eventType === "transfer.completed" && /fail/i.test(String(event.data?.status || ""))) {
+      await markTransferFailed(event.data?.reference, event.data?.complete_message || event.data?.status);
+    }
     if (eventType === "transfer.completed" && status === "successful") {
       const transferRef = event.data?.reference;
       const payment = await Payment.findOne({
