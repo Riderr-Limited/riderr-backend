@@ -16,6 +16,7 @@ import startAutoExpireJob from "./jobs/autoExpireDeliveries.js";
 import startNotifyUnassignedPartnerDeliveriesJob from "./jobs/notifyUnassignedPartnerDeliveries.js";
 import startDispatchWavesJob from "./jobs/dispatchWaves.js";
 import startRiderProgramsJob from "./jobs/riderPrograms.js";
+import startPayoutRetryJob from "./jobs/payoutRetry.js";
 
 import path from "path";
 import { fileURLToPath } from "url";
@@ -144,6 +145,7 @@ const startServer = async () => {
     startNotifyUnassignedPartnerDeliveriesJob();
     startDispatchWavesJob(() => app.get("io"));
     startRiderProgramsJob();
+    startPayoutRetryJob();
 
     // Store io instance BEFORE server starts so controllers can access it
     app.set("io", io);

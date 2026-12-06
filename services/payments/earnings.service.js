@@ -172,7 +172,7 @@ export const getRiderEarningsHistory = async (driver, { page = 1, limit = 20, ty
       .sort({ paidAt: -1, createdAt: -1 })
       .skip((page - 1) * limit)
       .limit(limit)
-      .select("amount platformFee companyAmount paymentMethod paidAt createdAt deliveryId rideId metadata.payoutStatus metadata.payoutError metadata.payoutRequiresAction metadata.amountTransferred metadata.commissionDeducted metadata.settlementReference metadata.commissionStatus metadata.commissionOwed metadata.commissionPaid metadata.payee escrowDetails.settlementDate")
+      .select("amount platformFee companyAmount paymentMethod paidAt createdAt deliveryId rideId metadata.payoutStatus metadata.payoutError metadata.payoutRequiresAction metadata.payoutFailureCode metadata.payoutFailureMessage metadata.payoutNextRetryAt metadata.amountTransferred metadata.commissionDeducted metadata.settlementReference metadata.commissionStatus metadata.commissionOwed metadata.commissionPaid metadata.payee escrowDetails.settlementDate")
       .lean(),
     Payment.countDocuments(match),
   ]);
@@ -216,8 +216,12 @@ export const getRiderEarningsHistory = async (driver, { page = 1, limit = 20, ty
               sentAt: p.escrowDetails?.settlementDate || null,
               reference: p.metadata?.settlementReference || null,
               problem: p.metadata?.payoutStatus === "failed"
-                ? (p.metadata?.payoutRequiresAction === "rider_add_bank_account" ? "Add your bank account to receive this payout" : "Payout failed; Riderr support will retry it")
+                ? (p.metadata?.payoutFailureMessage ||
+                   (p.metadata?.payoutRequiresAction === "rider_add_bank_account" ? "Add your bank account to receive this payout" : "This payout didn't go through. We'll try again automatically."))
                 : null,
+              problemCode: p.metadata?.payoutStatus === "failed" ? p.metadata?.payoutFailureCode || "PAYOUT_FAILED" : null,
+              action: p.metadata?.payoutStatus === "failed" ? p.metadata?.payoutRequiresAction || null : null,
+              nextRetryAt: p.metadata?.payoutStatus === "failed" ? p.metadata?.payoutNextRetryAt || null : null,
             },
       };
     }),
