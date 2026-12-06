@@ -18,6 +18,7 @@ import { markRefundPending, pendingRefundMessage } from "../services/payments/re
 import { getActiveJob, getActiveJobs, activeJobBlock, riderBusyBlock, capacityBlock, stackingContext, jobCapacityProblem } from "../services/rider/activeJob.service.js";
 import { verifyHandover, handoverErrorResponse, newHandoverCodes, getHandoverCodes } from "../services/delivery/handover.service.js";
 import { scheduleFromBooking, notOnHold, listMarketplace, claimScheduled, unclaimScheduled, listMyScheduled } from "../services/delivery/scheduled.service.js";
+import { getRoute } from "../services/maps/routing.service.js";
 
 // Notify all admin users
 const notifyAdmins = async (title, message, data = {}) => {
@@ -2315,12 +2316,11 @@ export const calculateDeliveryFare = async (req, res) => {
     console.log(` Pickup: ${pickupAddress.formattedAddress}`);
     console.log(` Dropoff: ${dropoffAddress.formattedAddress}`);
 
-    const distance = calculateDistance(
-      pickup.lat,
-      pickup.lng,
-      dropoff.lat,
-      dropoff.lng
-    );
+    // Road distance and time (Google Routes when GOOGLE_MAPS_API_KEY is set;
+    // otherwise an estimate). Cached for 15 min, so quote and booking match.
+    const route = await getRoute({ lat: Number(pickup.lat), lng: Number(pickup.lng) }, { lat: Number(dropoff.lat), lng: Number(dropoff.lng) });
+    const distance = route.distanceMeters / 1000;
+    const routeMinutes = route.durationSeconds ? Math.ceil(route.durationSeconds / 60) : Math.ceil(distance * 3);
 
     console.log(` Distance calculated: ${distance.toFixed(2)} km`);
 
@@ -2344,7 +2344,7 @@ export const calculateDeliveryFare = async (req, res) => {
       itemType: itemType || "parcel",
     });
 
-    const estimatedDurationMin = Math.ceil(distance * 3);
+    const estimatedDurationMin = routeMinutes;
 
     let nearbyDriversCount = 0;
     let nearbyDriversInfo = [];
@@ -2628,12 +2628,11 @@ export const createDeliveryRequest = async (req, res) => {
       }
     }
 
-    const distance = calculateDistance(
-      pickup.lat,
-      pickup.lng,
-      dropoff.lat,
-      dropoff.lng
-    );
+    // Road distance and time (Google Routes when GOOGLE_MAPS_API_KEY is set;
+    // otherwise an estimate). Cached for 15 min, so quote and booking match.
+    const route = await getRoute({ lat: Number(pickup.lat), lng: Number(pickup.lng) }, { lat: Number(dropoff.lat), lng: Number(dropoff.lng) });
+    const distance = route.distanceMeters / 1000;
+    const routeMinutes = route.durationSeconds ? Math.ceil(route.durationSeconds / 60) : Math.ceil(distance * 3);
 
     if (distance < 0.1) {
       return res.status(400).json({
@@ -2714,7 +2713,7 @@ export const createDeliveryRequest = async (req, res) => {
       },
 
       estimatedDistanceKm: distance,
-      estimatedDurationMin: Math.ceil(distance * 3),
+      estimatedDurationMin: routeMinutes,
 
       payment: {
         method,
