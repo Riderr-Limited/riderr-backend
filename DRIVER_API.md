@@ -249,6 +249,7 @@ A partial name match returns `200` with `nin.status: "manual_review"`; an admin 
   "failureReason": null,
   "documents": [ { "type": "vehicle_photo", "url": "/api/documents/6b0e...", "verified": false, "uploadedAt": "...", "rejectionReason": null } ],
   "details": { "vehicleType": "bike", "plateNumber": "KAN123AB", "vehicleColor": "Red", "vehicleMake": "Bajaj", "vehicleModel": "Boxer", "vehicleYear": 2022 },
+  "plate": { "status": "verified", "plateNumber": "KAN123AB", "vehicleName": "Bajaj", "vehicleColor": "RED", "matches": { "make": true, "color": true }, "message": "This plate matches the national vehicle register.", "checkedAt": "..." },
   "endpoint": "/api/kyc/vehicle"
 }
 ```
@@ -262,6 +263,49 @@ A partial name match returns `200` with `nin.status: "manual_review"`; an admin 
 | `PLATE_IN_USE` (409) | That plate is registered to another rider |
 
 The same files can also be sent with `POST /driver/documents` ([section 6](#6-documents)); they count for this step either way.
+
+#### Checking the plate number
+
+`POST /kyc/vehicle/plate` checks a plate on the national vehicle register (through Prembly). The register gives the vehicle's **make and colour**, not the owner. Use it for a **Check plate number** button under the plate field.
+
+```json
+{ "plateNumber": "KAN 123 AB", "vehicleMake": "Toyota", "vehicleColor": "Blue" }
+```
+
+`vehicleMake` and `vehicleColor` are optional: send what the rider has typed. The plate is uppercased and spaces and dashes removed (`KAN123AB`).
+
+```json
+{ "success": true, "data": {
+    "status": "verified",
+    "plateNumber": "KAN123AB",
+    "vehicleName": "Toyota", "vehicleColor": "BLUE",
+    "matches": { "make": true, "color": true },
+    "message": "This plate matches the national vehicle register.",
+    "checkedAt": "2026-12-10T09:00:00.000Z",
+    "providerRef": "..." } }
+```
+
+| `status` | Show |
+|---|---|
+| `verified` | Found. Fill **Make** and **Colour** from `vehicleName` and `vehicleColor` if the rider left them empty |
+| `mismatch` | Found, but `matches.make` or `matches.color` is `false`. `message` says which differs |
+| `not_found` | Ask the rider to check the number. They can carry on; an admin confirms it with their papers |
+| `unavailable` | Couldn't check right now. The rider can carry on |
+
+- **Matching is loose:** ignores case and spaces, and one may contain the other ("Toyota" matches "TOYOTA COROLLA"; "Dark Blue" matches "BLUE"). A field the rider left empty is `null` in `matches`.
+- **Doesn't save anything else:** the rider's plate is saved only by `POST /kyc/vehicle`.
+- **Only informs the admin:** the vehicle still needs an admin to approve the photos and papers.
+- **Clear the result** in the app when the rider edits the plate.
+- **The last result** is also in `GET /kyc/status` as `checks.vehicle.plate` (`null` until a plate is checked).
+- **On save:** `POST /kyc/vehicle` also checks a new or changed plate, or compares again when make or colour change. A check that fails never stops the upload.
+- **Limits:** 5 lookups per rider per 24 h (each one costs money). The same plate checked again within 24 h is answered from the last result, with no new lookup.
+
+| Code | Meaning |
+|---|---|
+| `INVALID_PLATE` (400) | Not a valid plate: at least 2 letters, then at least 5 letters or digits. "Enter a valid plate number" |
+| `PLATE_IN_USE` (409) | Another rider has this plate |
+| `PLATE_CHECK_LIMIT` (429) | Too many checks today. "Submit your details and an admin will check them." |
+| `NOT_INDIVIDUAL` (400) | Company rider: not needed |
 
 ### 5.4 Guarantors (switched off)
 

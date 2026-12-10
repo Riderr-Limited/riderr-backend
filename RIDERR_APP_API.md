@@ -141,7 +141,7 @@ Call this after login and whenever the rider opens the app. It tells you which o
 Individual riders pass four checks before they can work:
 1. **NIN:** it must exist with NIMC, and the name on it must match the account name.
 2. **Selfie:** a live selfie, matched against the NIN photo.
-3. **Vehicle:** a vehicle photo (plate visible) and the registration papers: `POST /kyc/vehicle` ([DRIVER_API.md §5.3](DRIVER_API.md#53-vehicle)).
+3. **Vehicle:** a vehicle photo (plate visible) and the registration papers: `POST /kyc/vehicle` ([DRIVER_API.md §5.3](DRIVER_API.md#53-vehicle)). The plate number can be checked on the national register first with `POST /kyc/vehicle/plate` ([Checking the plate number](DRIVER_API.md#checking-the-plate-number)).
 4. **Admin approval:** a Riderr admin approves the application.
 
 **Guarantors are switched off for now.** Section 3.3 only applies if Riderr turns them back on.
@@ -1078,7 +1078,7 @@ All need an admin token.
 | Endpoint | What it does |
 |---|---|
 | `GET /admin/kyc?status=pending_review&page=&limit=` | Review queue. `status`: `pending_review`, `in_progress`, `approved`, `rejected`, `not_started` or `all` |
-| `GET /admin/kyc/:driverId` | Rider, vehicle, every check, guarantors, history. The NIN shows only its last 4 digits |
+| `GET /admin/kyc/:driverId` | Rider, vehicle, every check, guarantors, history. The NIN shows only its last 4 digits. Includes the plate-register result (`plate`, `plateNeedsAttention`, `plateVerified`) |
 | `GET /admin/kyc/:driverId/selfie` | The selfie image (fetch it as a blob with the auth header) |
 | `POST /admin/kyc/:driverId/checks/:check` | `check` = `nin` or `face`. `{ "status": "passed" \| "failed", "note": "why" }` for a manual-review check |
 | `POST /admin/kyc/:driverId/approve` | `{ "note"? }`. Needs NIN, face and guarantors all passed |
@@ -1171,6 +1171,9 @@ Set these in the hosting dashboard (Render), not only in `.env`. All are optiona
 | `DISPATCH_RADIUS_KM`, `DISPATCH_WAVE_SIZES`, `DISPATCH_WAVE_SECONDS` | `10`, `3,5`, `30` | Who is offered jobs and when |
 | `GOOGLE_MAPS_API_KEY` / `MAPBOX_ACCESS_TOKEN` | none | Road distance for ride fares (falls back to an estimate) |
 | `RIDER_REWARD_MIN_WITHDRAWAL` | `500` | Smallest bonus withdrawal |
+| `EARNINGS_MIN_WITHDRAWAL` | `100` | Smallest earnings withdrawal (never below ₦100) |
+| `KYC_PLATE_LOOKUPS_PER_DAY` | `5` | Paid plate-number lookups per rider per 24 h |
+| `PREMBLY_PLATE_PATH` | `/api/v1/verification/api/vehicle/` | Prembly's plate endpoint, if Prembly moves it |
 | `RIDER_SHIFT_REMINDER_MINUTES` | `15` | How early shift reminders go out |
 | `RIDER_ACTIVE_LOCATION_MINUTES` | `30` | No location for this long = not counted as active |
 

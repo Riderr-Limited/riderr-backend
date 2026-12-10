@@ -20,6 +20,7 @@ import KycFile from "../../models/kycFile.model.js";
 import { encrypt, decrypt, encryptBuffer, decryptBuffer, hashIdentifier, generateToken, sha256 } from "../../utils/kycCrypto.js";
 import { getKycProvider, kycConfig } from "./index.js";
 import { saveDocuments, UPLOAD_FIELDS } from "../rider/documents.service.js";
+import { normalizePlate, plateInUse, lookupOnSave, plateView, plateForReview } from "./plate.service.js";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 // Outside /uploads, which index.js serves publicly. Never expose this folder.
@@ -168,6 +169,8 @@ export const vehicleState = (driver) => {
       vehicleModel: driver.vehicleModel || null,
       vehicleYear: driver.vehicleYear || null,
     },
+    // Latest plate-number check on the national register (POST /api/kyc/vehicle/plate).
+    plate: plateView(driver),
   };
 };
 
@@ -441,9 +444,9 @@ export const submitVehicle = async (user, files = [], body = {}) => {
     set.vehicleType = body.vehicleType;
   }
   if (body.plateNumber !== undefined) {
-    const plate = String(body.plateNumber).toUpperCase().trim();
+    const plate = normalizePlate(body.plateNumber);
     if (plate.length < 5) throw new KycError("Enter a valid plate number", 400, "INVALID_VEHICLE");
-    if (await Driver.exists({ plateNumber: plate, _id: { $ne: driver._id } })) {
+    if (await plateInUse(plate, driver._id)) {
       throw new KycError("That plate number is registered to another rider", 409, "PLATE_IN_USE");
     }
     set.plateNumber = plate;
@@ -469,6 +472,13 @@ export const submitVehicle = async (user, files = [], body = {}) => {
   log(fresh, "vehicle_submitted", user._id);
   recomputeStatus(fresh);
   await fresh.save();
+
+  // Check the plate on the national register (best effort: never blocks the
+  // upload). Waits up to 10 s; a slower lookup still finishes and is stored.
+  if (["plateNumber", "vehicleMake", "vehicleColor"].some((f) => body[f] !== undefined) && fresh.plateNumber) {
+    const check = lookupOnSave(fresh._id, fresh.plateNumber, { make: fresh.vehicleMake, color: fresh.vehicleColor });
+    await Promise.race([check, new Promise((r) => setTimeout(r, 10000).unref?.())]);
+  }
   return getStatus(user._id);
 };
 
@@ -778,7 +788,7 @@ export const listQueue = async ({ status = "pending_review", page = 1, limit = 2
   }
   const [items, total] = await Promise.all([
     Driver.find(query)
-      .select("userId vehicleType plateNumber kyc.status kyc.submittedAt kyc.nin.status kyc.face.status kyc.guarantors createdAt")
+      .select("userId vehicleType plateNumber kyc.status kyc.submittedAt kyc.nin.status kyc.face.status kyc.guarantors kyc.vehicle.plate.status kyc.vehicle.plate.plateNumber createdAt")
       .populate("userId", "name email phone")
       .sort({ "kyc.submittedAt": 1, createdAt: 1 })
       .skip((page - 1) * limit)
@@ -812,6 +822,9 @@ export const getReviewDetail = async (driverId) => {
     kyc: driver.kyc,
     selfieUrl: `/api/admin/kyc/${driver._id}/selfie`,
     vehicle: vehicleState(driver), // document urls open with GET /api/documents/:id
+    // Plate on the national register: plateNeedsAttention when it wasn't found
+    // or the make/colour differ; plateVerified shows a green "matches" note.
+    ...plateForReview(driver),
     guarantors: guarantors.map((g) => ({
       id: g._id,
       name: g.name,

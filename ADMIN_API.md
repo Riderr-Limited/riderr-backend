@@ -153,8 +153,13 @@ Everything needed to decide:
     "vehicle": {
       "status": "pending", "required": ["vehicle_photo", "vehicle_registration"], "missing": [],
       "documents": [ { "type": "vehicle_photo", "url": "/api/documents/6b0e...", "verified": false } ],
-      "details": { "vehicleType": "bike", "plateNumber": "KAN123AB", "vehicleColor": "Red", "vehicleMake": "Bajaj", "vehicleModel": "Boxer", "vehicleYear": 2022 }
+      "details": { "vehicleType": "bike", "plateNumber": "KAN123AB", "vehicleColor": "Red", "vehicleMake": "Bajaj", "vehicleModel": "Boxer", "vehicleYear": 2022 },
+      "plate": { "status": "mismatch", "plateNumber": "KAN123AB", "vehicleName": "TOYOTA", "vehicleColor": "BLUE", "matches": { "make": false, "color": false }, "message": "...", "checkedAt": "..." }
     },
+    "plate": { "status": "mismatch", "plateNumber": "KAN123AB", "...": "same as vehicle.plate" },
+    "plateCheckedIsSaved": true,
+    "plateNeedsAttention": true,
+    "plateVerified": false,
     "guarantors": [
       { "id": "...", "name": "Musa Ibrahim", "phone": "08031110001", "relationship": "family", "address": "...", "occupation": "Teacher", "status": "confirmed", "ninLast4": "4321", "phoneVerifiedAt": "...", "confirmedAt": "...", "failureReason": null }
     ]
@@ -167,6 +172,12 @@ Everything needed to decide:
 - **Selfie scores:** `livenessScore` and `matchScore` run from 0 to 1.
 - **Selfie image:** `GET /admin/kyc/:driverId/selfie` needs the auth header, so it can't go straight into an `<img>`. Fetch it as a blob, then `URL.createObjectURL(blob)`.
 - **Vehicle:** open each document (`GET /api/documents/:id` with the auth header, as a blob). Check that the plate in the photo and on the papers matches `details.plateNumber`, and that the vehicle matches the type and colour.
+- **Plate on the national register** (`plate`, looked up through Prembly). It never approves anything by itself:
+  - **`plateVerified: true`:** show a green "matches national register" note.
+  - **`plateNeedsAttention: true`:** the plate wasn't found (`not_found`), or the register's make or colour differs from what the rider entered (`mismatch`; compare `plate.vehicleName` and `plate.vehicleColor`). Look closely at the papers.
+  - **`unavailable`:** the register couldn't be checked; check the papers as usual.
+  - **`plateCheckedIsSaved: false`:** the last check was for a different plate than the one saved, so it says nothing about the saved plate.
+  - **Queue rows** (`GET /admin/kyc`) include `kyc.vehicle.plate.status`.
 - **Guarantors:** only when switched on (`KYC_REQUIRED_GUARANTORS`); the list is then included.
 - **What's never shown:** the full NIN is never sent; only the last 4 digits.
 

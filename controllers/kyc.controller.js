@@ -1,6 +1,7 @@
 // controllers/kyc.controller.js
 // HTTP layer for individual-rider KYC. Business rules live in services/kyc/kyc.service.js.
 import * as kyc from "../services/kyc/kyc.service.js";
+import { checkPlate } from "../services/kyc/plate.service.js";
 
 const handle = (fn) => async (req, res) => {
   try {
@@ -30,6 +31,7 @@ export const getMyKycStatus = handle((req) => kyc.getStatus(req.user._id));
 export const submitNin = handle((req) => kyc.submitNin(req.user, req.body, req.ip));
 export const submitSelfie = handle((req) => kyc.submitSelfie(req.user, req.file));
 export const submitVehicle = handle((req) => kyc.submitVehicle(req.user, req.files || [], req.body || {}));
+export const checkVehiclePlate = handle((req) => checkPlate(req.user, req.body || {}));
 export const addGuarantors = handle((req) => kyc.addGuarantors(req.user, req.body.guarantors));
 export const regenerateGuarantorLink = handle((req) => kyc.regenerateGuarantorLink(req.user, req.params.guarantorId));
 export const removeGuarantor = handle((req) => kyc.removeGuarantor(req.user, req.params.guarantorId));

@@ -8,6 +8,11 @@
 //   22222222222  -> selfie does NOT match the NIN photo
 //   33333333333  -> liveness fails (photo of a photo)
 //   anything else -> found, name copied from `hintName`, all checks pass
+//
+// Test plates (lookupPlate):
+//   starting NF   -> not on the register
+//   starting DOWN -> provider unavailable
+//   anything else -> found: Toyota, BLUE
 
 const split = (fullName = "") => {
   const parts = String(fullName).trim().split(/\s+/).filter(Boolean);
@@ -20,6 +25,18 @@ const split = (fullName = "") => {
 
 export default {
   name: "mock",
+
+  async lookupPlate(plate) {
+    if (/^NF/.test(plate)) return { found: false };
+    if (/^DOWN/.test(plate)) {
+      const err = new Error("Identity verification is temporarily unavailable. Please try again in a few minutes.");
+      err.statusCode = 503;
+      err.code = "KYC_PROVIDER_UNAVAILABLE";
+      err.isProviderError = true;
+      throw err;
+    }
+    return { found: true, vehicleName: "Toyota", vehicleColor: "BLUE", providerRef: `mock-plate-${Date.now()}` };
+  },
 
   async lookupNin(nin, { hintName } = {}) {
     if (nin === "00000000000") return { found: false };

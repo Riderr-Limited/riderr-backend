@@ -18,6 +18,7 @@ import {
   submitNin,
   submitSelfie,
   submitVehicle,
+  checkVehiclePlate,
   addGuarantors,
   regenerateGuarantorLink,
   removeGuarantor,
@@ -127,6 +128,25 @@ const uploadVehicle = (req, res, next) =>
     next();
   });
 riderKycRouter.post("/vehicle", limiter(20), uploadVehicle, submitVehicle);
+
+/**
+ * @swagger
+ * /kyc/vehicle/plate:
+ *   post:
+ *     tags: [KYC]
+ *     summary: "Check a plate number on the national register (make and colour). Body { plateNumber, vehicleMake?, vehicleColor? }. 5 lookups per rider per 24 h"
+ *     requestBody:
+ *       content:
+ *         application/json:
+ *           schema:
+ *             type: object
+ *             required: [plateNumber]
+ *             properties:
+ *               plateNumber: { type: string, example: "KAN123AB" }
+ *               vehicleMake: { type: string, example: "Toyota" }
+ *               vehicleColor: { type: string, example: "Blue" }
+ */
+riderKycRouter.post("/vehicle/plate", limiter(20), checkVehiclePlate);
 
 /**
  * @swagger
