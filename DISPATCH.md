@@ -208,6 +208,28 @@ If Flutterwave can't create a one-off account, customers are shown Riderr's own 
 
 The Flutterwave webhook no longer trusts the request body alone. It looks the transaction up with Flutterwave and only marks the payment paid if the full amount was paid in naira. Manual verification (`GET /api/payments/verify/:reference`) does the same check. An underpayment is recorded in `metadata.amountMismatch`, and the job stays unpaid.
 
+## Payments are confirmed even if the webhook never arrives
+
+Before, a payment became paid only when the Flutterwave webhook arrived. If the webhook was missing, the customer paid but the app kept saying "Payment not confirmed", and the delivery was then auto-cancelled. Reasons the webhook can be missing: it isn't set up, `FLW_SECRET_HASH` is wrong, or the server was down.
+
+Now Riderr also asks Flutterwave itself (`verify_by_reference`), about every reference the payment has (the booking's own, reopened checkout pages, and the transfer account):
+- **When the app polls** `GET /api/payments/status/:reference` (at most once every 10 s per payment).
+- **When `GET /api/payments/verify/:reference` is called.**
+- **When the customer returns** from the checkout page.
+- **Every 2 minutes in the background,** for payments pending between 1 minute and 24 hours old. Older ones are checked less often.
+- **Before an unpaid delivery or ride is auto-cancelled.**
+
+Every path marks a payment paid through one function (`services/payments/paymentConfirm.service.js`). That covers the webhook, these checks, and card/OTP/PIN charges. The update is atomic, so the payment is marked paid, the customer told, and the job sent to riders exactly once, even when the webhook and a poll arrive together.
+
+**It is never marked failed just because it isn't paid yet.** "Pending", "no transaction found" and Flutterwave being unreachable change nothing. It becomes `failed` only in these cases:
+- Flutterwave says the transaction failed or was cancelled, and there's no open transfer account the customer could still pay into.
+- A one-off transfer account expired more than 30 minutes ago with nothing received.
+
+Even then it's checked again for 24 hours, and money that arrives later is accepted. Reopening checkout puts it back to pending. Transfers to Riderr's own account (the manual fallback) are never marked failed automatically.
+- **Paid less than the fare:** not marked paid. `metadata.amountMismatch` is set, admins get a "Payment amount doesn't match" notification (once), and the app gets `code: "AMOUNT_MISMATCH"`.
+- **Paid after the booking was cancelled:** the payment is recorded with a refund pending, the job stays cancelled, and the customer and admins are told.
+- **A rejected webhook** is logged clearly in Render ("Flutterwave webhook REJECTED: …"), saying whether the hash is missing on the server, missing from the request, or doesn't match.
+
 ## Payouts are safe against double payment
 
 Delivery settlement now records the customer's confirmation first, and only then sends money. Every payout (rides and deliveries) goes through one function, which claims the payment before transferring. So the money can't be sent twice, even if two requests arrive together or something fails after the transfer.

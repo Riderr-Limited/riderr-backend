@@ -2,6 +2,8 @@ import cron from 'node-cron';
 import Delivery from '../models/delivery.models.js';
 import User from '../models/user.models.js';
 import { sendNotification } from '../utils/notification.js';
+import Payment from '../models/payments.models.js';
+import { reconcilePayment } from '../services/payments/paymentConfirm.service.js';
 
 const notifyAdmins = async (title, message, data = {}) => {
   try {
@@ -14,48 +16,79 @@ const notifyAdmins = async (title, message, data = {}) => {
   }
 };
 
+/** Cancel unpaid deliveries whose payment window has passed (asks Flutterwave first). */
+export const expireUnpaidDeliveries = async () => {
+  try {
+    const expired = await Delivery.find({
+      status: 'created',
+      'payment.status': 'pending_payment',
+      paymentExpiresAt: { $lte: new Date() },
+    }).select('_id customerId referenceId').lean();
+
+    if (expired.length === 0) return 0;
+
+    console.log(` Checking ${expired.length} unpaid delivery(ies) before cancelling...`);
+
+    let cancelled = 0;
+    for (const candidate of expired) {
+      // The customer may have paid without the webhook arriving: ask
+      // Flutterwave before cancelling.
+      const pay = await Payment.findOne({
+        deliveryId: candidate._id,
+        purpose: { $ne: 'commission' },
+        status: { $in: ['pending', 'processing', 'failed'] },
+      }).sort({ createdAt: -1 });
+      if (pay) {
+        const r = await reconcilePayment(pay).catch((e) => {
+          console.error(`   Payment check failed for ${candidate.referenceId}:`, e.message);
+          return null;
+        });
+        if (r?.status === 'successful') {
+          console.log(`   ${candidate.referenceId} was paid; not cancelling`);
+          continue;
+        }
+      }
+
+      // Only if it is still unpaid (a payment may have just landed).
+      const delivery = await Delivery.findOneAndUpdate(
+        { _id: candidate._id, status: 'created', 'payment.status': 'pending_payment' },
+        {
+          $set: {
+            status: 'cancelled',
+            cancelledAt: new Date(),
+            updatedAt: new Date(),
+            cancelledBy: { userId: candidate.customerId, role: 'system', reason: 'Payment not completed in time' },
+          },
+        },
+        { new: true }
+      );
+      if (!delivery) continue;
+      cancelled++;
+
+      await sendNotification({
+        userId: delivery.customerId,
+        title: 'Delivery Cancelled',
+        message: 'Your delivery was cancelled because payment was not completed in time. Book again whenever you are ready.',
+        data: {
+          type: 'delivery_auto_cancelled',
+          deliveryId: delivery._id,
+          referenceId: delivery.referenceId,
+        },
+      });
+
+      console.log(`   Cancelled delivery ${delivery.referenceId}`);
+    }
+    return cancelled;
+  } catch (error) {
+    console.error(' Auto-expire job error:', error.message);
+    return 0;
+  }
+};
+
 const startAutoExpireJob = () => {
 
   // ── Job 1: Auto-cancel unpaid deliveries ──────────────────────────────────
-  cron.schedule('* * * * *', async () => {
-    try {
-      const expired = await Delivery.find({
-        status: 'created',
-        'payment.status': 'pending_payment',
-        paymentExpiresAt: { $lte: new Date() },
-      });
-
-      if (expired.length === 0) return;
-
-      console.log(` Auto-cancelling ${expired.length} unpaid delivery(ies)...`);
-
-      for (const delivery of expired) {
-        delivery.status = 'cancelled';
-        delivery.cancelledAt = new Date();
-        delivery.cancelledBy = {
-          userId: delivery.customerId,
-          role: 'system',
-          reason: 'Payment not completed in time',
-        };
-        await delivery.save();
-
-        await sendNotification({
-          userId: delivery.customerId,
-          title: 'Delivery Cancelled',
-          message: 'Your delivery was cancelled because payment was not completed in time. Book again whenever you are ready.',
-          data: {
-            type: 'delivery_auto_cancelled',
-            deliveryId: delivery._id,
-            referenceId: delivery.referenceId,
-          },
-        });
-
-        console.log(`   Cancelled delivery ${delivery.referenceId}`);
-      }
-    } catch (error) {
-      console.error(' Auto-expire job error:', error.message);
-    }
-  });
+  cron.schedule('* * * * *', () => expireUnpaidDeliveries());
 
   // ── Job 2: Re-alert admins every minute for unassigned deliveries ─────────
   cron.schedule('* * * * *', async () => {

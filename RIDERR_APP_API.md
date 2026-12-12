@@ -984,7 +984,13 @@ Response:
 ```
 - **Open `link`** in a webview (Flutter: `webview_flutter` or `flutter_inappwebview`) or the browser. The customer picks card, bank transfer, OPay or USSD on that page. OPay opens the OPay app or a USSD/QR step from there.
 - **`redirectUrl`** is where the page goes afterwards. Only `https://riderr.ng/...`, `riderr://...`, `exp://...` and `http://localhost...` are accepted; anything else is ignored and the default is used. In a webview, close it when the URL starts with your `redirectUrl`.
-- **Then check the result** with `GET /payments/status/:reference` (poll every few seconds for up to a minute). Don't trust the redirect alone: the payment counts once Riderr's webhook has confirmed it. `paymentMethod` then shows how they paid: `card`, `bank_transfer`, `opay` or `ussd`.
+- **Then check the result** with `GET /payments/status/:reference` (poll every few seconds for up to a minute). Don't trust the redirect alone. While the payment is pending, this call asks Flutterwave directly (at most once every 10 seconds per payment), so it confirms the payment even if the webhook never arrives. `paymentMethod` then shows how they paid: `card`, `bank_transfer`, `opay` or `ussd`.
+- **`data.status` values:**
+  - `pending` or `processing`: keep polling.
+  - `successful`: paid.
+  - `failed`: Flutterwave reported the payment failed or was cancelled, or the one-off transfer account expired with nothing received. Offer "Try again" (`POST /payments/checkout` gives a new link and puts the payment back to pending). Money that arrives later is still accepted.
+- **Wrong amount:** if the customer paid less than the fare, the response has `code: "AMOUNT_MISMATCH"` and a `message`. Status stays `pending` and the Riderr team is alerted; show the message.
+- **`GET /payments/verify/:reference`** does the same check (the customer's own payments only). It never marks a transfer that hasn't landed as failed.
 - **Calling it again** (the customer closed the page) gives a fresh link for the same payment.
 - **Time limit:** an unpaid delivery is cancelled after **15 minutes** (`expiresAt`).
 - **Errors:** `JOB_REQUIRED` (send one ID; the response has a `hint` and the field names it `received`), `NO_PAYMENT` / `404` (not this customer's booking), `JOB_CANCELLED`, `ALREADY_PAID`, `503 CHECKOUT_UNAVAILABLE` (try again).
@@ -1173,6 +1179,8 @@ Set these in the hosting dashboard (Render), not only in `.env`. All are optiona
 | `RIDER_REWARD_MIN_WITHDRAWAL` | `500` | Smallest bonus withdrawal |
 | `EARNINGS_MIN_WITHDRAWAL` | `100` | Smallest earnings withdrawal (never below ₦100) |
 | `KYC_PLATE_LOOKUPS_PER_DAY` | `5` | Paid plate-number lookups per rider per 24 h |
+| `PAYMENT_CHECK_EVERY_SECONDS` | `10` | How often one pending payment may be checked with Flutterwave |
+| `PAYMENT_TRANSFER_EXPIRY_GRACE_MINUTES` | `30` | How long after a one-off transfer account expires before an unpaid transfer is marked failed |
 | `PREMBLY_PLATE_PATH` | `/api/v1/verification/api/vehicle/` | Prembly's plate endpoint, if Prembly moves it |
 | `RIDER_SHIFT_REMINDER_MINUTES` | `15` | How early shift reminders go out |
 | `RIDER_ACTIVE_LOCATION_MINUTES` | `30` | No location for this long = not counted as active |
