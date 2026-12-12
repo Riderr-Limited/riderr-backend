@@ -62,7 +62,9 @@ These need a person. Put them on the dashboard home page, each with a count badg
 
 Admins also get push notifications for:
 - every new delivery;
-- each delivery still without a rider (every minute until one is assigned).
+- each delivery still without a rider (every minute until one is assigned);
+- `data.type: "payment_amount_mismatch"`: a customer paid less than the fare (see [9](#9-payments-and-refunds));
+- `data.type: "payment_after_cancel"`: money arrived for a booking that was already cancelled; it's now in the refund queue.
 
 ---
 
@@ -491,6 +493,37 @@ Cancelled paid rides go to the refund queue ([9](#9-payments-and-refunds)).
 - **`paymentMethod`:** for checkout payments, how the customer actually paid: `card`, `bank_transfer`, `opay` or `ussd` (`checkout` while still unpaid).
 - **`errandId`:** set for errand payments. Their `metadata` has `kind: "errand"`, `itemMoney`, `deliveryFee`, `itemMoneyStatus` (`processing`, `sent`, `failed`: the item money sent to the rider at the start), `unusedRefundId`, and `errandDebtRecorded` (unused money the rider kept beyond their fee, added to their commission owed).
 - **`checkoutRefs`:** extra references used when a checkout page was reopened. Search Flutterwave by these too.
+
+### Payments confirmed without the webhook
+
+Riderr asks Flutterwave about pending payments itself, so they no longer stay pending when the webhook doesn't arrive. It checks when the app polls, every 2 minutes in the background (payments 1 minute to 24 hours old), and before an unpaid booking is auto-cancelled.
+
+**New payment fields (`GET /admin/payments`, `GET /admin/payments/:paymentId`):**
+
+| Field | Meaning |
+|---|---|
+| `metadata.confirmedBy` | What confirmed it: `webhook`, `gateway_check` (Riderr asked Flutterwave), `card`, `otp` or `pin` |
+| `metadata.paidWithReference` | The Flutterwave tx_ref that was actually paid (search Flutterwave by this) |
+| `metadata.lastGatewayCheckAt` | When Riderr last asked Flutterwave about it |
+| `metadata.amountMismatch` | `{ expected, received, currency, reference, at }`: the customer paid less than the fare (or not in NGN). The payment stays **pending** and the job isn't sent to riders |
+| `metadata.failedBy: "gateway_check"`, `metadata.failureCode`, `failureReason` | Marked failed by the check. `GATEWAY_FAILED`: Flutterwave said the payment failed or was cancelled. `TRANSFER_EXPIRED`: the one-off transfer account expired with nothing received. Re-checked for 24 hours; money that arrives later is still accepted |
+| `metadata.paidAfterCancel: true` | Paid after the booking was cancelled. `refund.status` is `pending`, so it's in `GET /admin/refunds` |
+
+The `auditLog` has a `payment_successful` entry with `details.source`, and a `payment_failed` entry with the reason.
+
+**Check one payment now: `GET /payments/verify/:reference`** (admins can use it for any payment). It accepts the payment's reference or any of its `checkoutRefs`. It asks Flutterwave and applies the answer straight away:
+- `200` with `data.status: "successful"`: paid.
+- `200` with `data.status: "pending"`: not paid yet. When there's a `code: "AMOUNT_MISMATCH"`, the response also has a `message`.
+- `400` with `code: "PAYMENT_FAILED"`: failed.
+
+It never fails a transfer just because it hasn't landed.
+
+**When you get "Payment amount doesn't match":**
+1. Open the payment (`data.paymentId`) and compare `metadata.amountMismatch.received` with `expected`.
+2. Find the transaction in the Flutterwave dashboard by `metadata.amountMismatch.reference`.
+3. Contact the customer. Either they pay the difference with a new booking and you refund this payment, or you refund it in full. Nothing is marked paid automatically.
+
+**Payments to Riderr's own account** (the manual transfer fallback, `paymentMethod: "manual_bank_transfer"`) can't be seen by Flutterwave. They're never marked failed automatically and still need checking by hand.
 
 ### Refunds are done by hand
 
