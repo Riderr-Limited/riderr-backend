@@ -10,7 +10,6 @@ import {
   gatewaySubmitPin,
   createDedicatedVirtualAccount,
   getGatewayProvider,
-  verifyPayment,
   initiateTransfer,
   createTransferRecipient,
   initiateRefund,
@@ -23,13 +22,12 @@ import crypto from "crypto";
 
 const IS_PRODUCTION = process.env.NODE_ENV === "production";
 
-/** Did the gateway confirm the full amount, in naira? */
-const paidInFull = (payment, gatewayData) => {
-  if (!gatewayData) return false;
-  const amount = Number(gatewayData.amount);
-  const currency = String(gatewayData.currency || "NGN").toUpperCase();
-  return Number.isFinite(amount) && amount >= Math.round(payment.amount) && currency === "NGN";
-};
+import {
+  markPaymentPaid,
+  reconcilePayment,
+  findPaymentByReference,
+  isCheckable,
+} from "../services/payments/paymentConfirm.service.js";
 const PLATFORM_FEE_PCT = parseFloat(process.env.PLATFORM_FEE_PERCENTAGE) || 10;
 import { splitAmount, payoutPayment, markTransferFailed } from "../services/payments/payout.service.js";
 import { markWithdrawalConfirmed } from "../services/payments/riderWallet.service.js";
@@ -589,34 +587,19 @@ async function handleCardChargeInline(
 
     // Charge successful
     if (chargeData.status === "success") {
-      payment.status = "successful";
-      payment.paidAt = new Date();
-      payment.verifiedAt = new Date();
-      payment.metadata = {
-        ...payment.metadata,
-        cardLast4: cardDetails.number.slice(-4),
-        cardType: chargeData.authorization?.card_type,
-        bank: chargeData.authorization?.bank,
-        chargeId: chargeData.id,
-      };
-      await payment.save();
-
-      // Update delivery
-      delivery.payment.status = "paid";
-      delivery.payment.paidAt = new Date();
-      await delivery.save();
-
-      // Send notification
-      await sendNotification({
-        userId: customer._id,
-        title: " Payment Successful",
-        message: `Payment of ${totalAmount.toLocaleString()} confirmed`,
-        data: {
-          type: "payment_success",
-          deliveryId: delivery._id,
-          paymentId: payment._id,
+      // Shared with the webhook: marks it paid once, updates the delivery and tells the customer.
+      const marked = await markPaymentPaid(payment, {
+        source: "card",
+        flwRef: chargeData.flw_ref,
+        extraMetadata: {
+          cardLast4: cardDetails.number.slice(-4),
+          cardType: chargeData.authorization?.card_type || null,
+          bank: chargeData.authorization?.bank || null,
+          chargeId: chargeData.id || null,
         },
       });
+      const paid = marked.payment || payment;
+      const freshDelivery = (await Delivery.findById(delivery._id)) || delivery;
 
       console.log(` Card payment successful - Reference: ${reference}`);
 
@@ -624,7 +607,7 @@ async function handleCardChargeInline(
         success: true,
         message: "Payment successful!",
         code: "PAYMENT_SUCCESSFUL",
-        data: formatPaymentSuccessResponse(payment, delivery),
+        data: formatPaymentSuccessResponse(paid, freshDelivery),
       });
     }
 
@@ -842,39 +825,14 @@ export const chargeCard = async (req, res) => {
       }
 
       if (chargeData.status === "success") {
-        payment.status = "successful";
-        payment.paidAt = new Date();
-        payment.verifiedAt = new Date();
-        payment.webhookData = chargeData;
-        payment.metadata = {
-          ...payment.metadata,
-          cardLast4: cardDetails.number.slice(-4),
-          cardType:
-            chargeData.authorization?.card_type || chargeData.card?.type,
-          bank: chargeData.authorization?.bank || chargeData.card?.issuer,
-          escrowStatus: "held",
-          escrowHeldAt: new Date(),
+        await markPaymentPaid(payment, {
+          source: "card",
           flwRef: chargeData.flw_ref,
-        };
-        payment.markModified("metadata");
-        await payment.save();
-
-        const delivery = await Delivery.findById(payment.deliveryId);
-        if (delivery) {
-          delivery.payment.status = "paid";
-          delivery.payment.paidAt = new Date();
-          await delivery.save();
-        }
-
-        await sendNotification({
-          userId: customer._id,
-          title: " Payment Successful",
-          message: `Your payment of ${payment.amount.toLocaleString()} is confirmed. Finding a driver for you...`,
-          data: {
-            type: "payment_successful",
-            deliveryId: payment.deliveryId,
-            paymentId: payment._id,
-            amount: payment.amount,
+          webhookData: chargeData,
+          extraMetadata: {
+            cardLast4: cardDetails.number.slice(-4),
+            cardType: chargeData.authorization?.card_type || chargeData.card?.type || null,
+            bank: chargeData.authorization?.bank || chargeData.card?.issuer || null,
           },
         });
 
@@ -1253,175 +1211,62 @@ export const initiateBankTransfer = async (req, res) => {
  * @flow    Step 2b: Verify payment completed, mark delivery as "paid" and ready for driver acceptance
  */
 export const verifyDeliveryPayment = async (req, res) => {
-  const session = await mongoose.startSession();
-  session.startTransaction();
-
   try {
     const { reference } = req.params;
+    const user = req.user;
 
-    console.log(` [STEP 2b] Verifying payment: ${reference}`);
-
-    // Verify with Paystack
-    const verificationResult = await verifyPayment(reference);
-
-    if (!verificationResult.success) {
-      await session.abortTransaction();
-      session.endSession();
-      console.error(
-        ` Paystack verification failed:`,
-        verificationResult.message,
-      );
-      return res.status(400).json({
-        success: false,
-        message: "Payment verification failed",
-        error: verificationResult.message,
-      });
+    const payment = await findPaymentByReference(reference);
+    const isOwner = payment && String(payment.customerId) === String(user._id);
+    if (!payment || (!isOwner && user.role !== "admin")) {
+      return res.status(404).json({ success: false, message: "Payment record not found" });
     }
 
-    const paymentData = verificationResult.data;
+    // Ask Flutterwave. A transfer that hasn't landed yet stays pending; it is
+    // never marked failed just because it isn't paid yet.
+    let check = { status: payment.status };
+    if (isCheckable(payment)) check = await reconcilePayment(payment);
+    const current = check.payment || payment;
+    const status = check.status || current.status;
 
-    // Find payment record
-    const payment = await Payment.findOne({
-      paystackReference: reference,
-    }).session(session);
-
-    if (!payment) {
-      await session.abortTransaction();
-      session.endSession();
-      return res.status(404).json({
-        success: false,
-        message: "Payment record not found",
-      });
-    }
-
-    // Check if already verified
-    if (payment.status === "successful") {
-      await session.abortTransaction();
-      session.endSession();
-      console.log(` Payment already verified: ${reference}`);
+    if (status === "successful") {
       return res.status(200).json({
         success: true,
-        message: "Payment already verified",
+        message: check.changed ? "Payment confirmed" : "Payment already verified",
         data: {
-          paymentId: payment._id,
-          status: payment.status,
-          amount: payment.amount,
-          paidAt: payment.paidAt,
-          deliveryId: payment.deliveryId,
+          paymentId: current._id,
+          status,
+          amount: current.amount,
+          paidAt: current.paidAt,
+          deliveryId: current.deliveryId,
+          rideId: current.rideId,
+          reference: current.paystackReference,
         },
       });
     }
 
-    // Check payment status from gateway
-    if (paymentData.status !== "success") {
-      payment.status = "failed";
-      payment.failureReason = paymentData.gateway_response || "Payment failed";
-      await payment.save({ session });
-
-      await session.commitTransaction();
-      session.endSession();
-
-      console.error(
-        ` Payment failed - Gateway response: ${paymentData.gateway_response}`,
-      );
+    if (status === "failed") {
       return res.status(400).json({
         success: false,
-        message: "Payment was not successful",
-        data: {
-          status: paymentData.status,
-          message: paymentData.gateway_response,
-        },
+        code: "PAYMENT_FAILED",
+        message: current.failureReason || "Payment was not successful",
+        data: { paymentId: current._id, status, reference: current.paystackReference },
       });
     }
 
-    // The gateway says paid: make sure it was the full amount.
-    if (!paidInFull(payment, paymentData)) {
-      payment.metadata = {
-        ...payment.metadata,
-        amountMismatch: { expected: payment.amount, received: paymentData.amount, currency: paymentData.currency, at: new Date() },
-      };
-      payment.markModified("metadata");
-      await payment.save({ session });
-      await session.commitTransaction();
-      session.endSession();
-      return res.status(400).json({
-        success: false,
-        code: "AMOUNT_MISMATCH",
-        message: `We received ${paymentData.amount} but ${payment.amount} was due. Please contact support.`,
-      });
-    }
-
-    //  Payment successful - Update payment record
-    payment.status = "successful";
-    payment.paidAt = new Date();
-    payment.verifiedAt = new Date();
-    payment.metadata = {
-      ...payment.metadata,
-      channel: paymentData.channel,
-      cardType: paymentData.authorization?.card_type,
-      bank: paymentData.authorization?.bank,
-      lastFourDigits: paymentData.authorization?.last4,
-      flwRef: paymentData.flw_ref,
-      // Funds held in escrow
-      escrowStatus: "held",
-      escrowHeldAt: new Date(),
-    };
-    payment.webhookData = paymentData;
-
-    await payment.save({ session });
-
-    // Update delivery - Now PAID and ready for driver acceptance
-    const delivery = await Delivery.findById(payment.deliveryId).session(
-      session,
-    );
-
-    if (delivery) {
-      delivery.payment.status = "paid"; //  Payment received and held in escrow
-      delivery.payment.paidAt = new Date();
-      delivery.payment.reference = reference;
-      delivery.status = "created"; // Keep as "created" - waiting for driver to accept
-      await delivery.save({ session });
-    }
-
-    await session.commitTransaction();
-    session.endSession();
-
-    console.log(
-      ` Payment verified and funds held in escrow - Reference: ${reference}`,
-    );
-
-    // Notify customer
-    await sendNotification({
-      userId: payment.customerId,
-      title: " Payment Successful",
-      message: `Your payment of ${payment.amount.toLocaleString()} is confirmed. Finding a driver for you...`,
-      data: {
-        type: "payment_successful",
-        deliveryId: delivery._id,
-        paymentId: payment._id,
-        amount: payment.amount,
-      },
-    });
-
-    res.status(200).json({
+    return res.status(200).json({
       success: true,
-      message:
-        "Payment successful! Funds are held securely. Looking for available drivers...",
+      ...(check.code ? { code: check.code } : {}),
+      message: check.message || "Payment not confirmed yet. If you've just paid, it can take a few minutes.",
       data: {
-        paymentId: payment._id,
-        status: payment.status,
-        amount: payment.amount,
-        paidAt: payment.paidAt,
-        deliveryId: payment.deliveryId,
-        reference: payment.paystackReference,
-        escrowMessage:
-          "Payment held securely. Will be released to company after delivery completion.",
-        nextStep: "Waiting for driver to accept your delivery request",
+        paymentId: current._id,
+        status,
+        amount: current.amount,
+        deliveryId: current.deliveryId,
+        rideId: current.rideId,
+        reference: current.paystackReference,
       },
     });
   } catch (error) {
-    await session.abortTransaction();
-    session.endSession();
     console.error(" Verify payment error:", error);
     res.status(500).json({
       success: false,
@@ -1769,8 +1614,8 @@ export const completeAndSettlePayment = async (req, res) => {
  */
 export const mobilePaymentCallback = async (req, res) => {
   try {
-    const { reference, trxref } = req.query;
-    const paymentReference = reference || trxref;
+    const { reference, trxref, tx_ref } = req.query;
+    const paymentReference = [reference, trxref, tx_ref].find((r) => typeof r === "string" && r);
 
     if (!paymentReference) {
       return res.status(400).send(`
@@ -1789,9 +1634,17 @@ export const mobilePaymentCallback = async (req, res) => {
       `);
     }
 
-    const payment = await Payment.findOne({
-      paystackReference: paymentReference,
-    });
+    let payment = await findPaymentByReference(paymentReference);
+
+    // Back from the Flutterwave page: ask Flutterwave now instead of waiting for the webhook.
+    if (payment && isCheckable(payment)) {
+      try {
+        const check = await reconcilePayment(payment, { force: true });
+        if (check.payment) payment = check.payment;
+      } catch (e) {
+        console.error("Payment check on callback failed:", e.message);
+      }
+    }
 
     if (!payment) {
       return res.status(400).send(`
@@ -1967,9 +1820,7 @@ export const checkPaymentStatus = async (req, res) => {
   try {
     const { reference } = req.params;
 
-    const payment = await Payment.findOne({
-      paystackReference: reference,
-    }).select("status amount paidAt failureReason deliveryId rideId metadata");
+    let payment = await findPaymentByReference(reference);
 
     if (!payment) {
       return res.status(404).json({
@@ -1978,8 +1829,21 @@ export const checkPaymentStatus = async (req, res) => {
       });
     }
 
+    // Not confirmed yet: ask Flutterwave (at most once every 10 seconds per
+    // payment), so a missed webhook doesn't leave it pending forever.
+    let check = null;
+    if (isCheckable(payment)) {
+      try {
+        check = await reconcilePayment(payment);
+        if (check.payment) payment = check.payment;
+      } catch (e) {
+        console.error("Payment check with Flutterwave failed:", e.message);
+      }
+    }
+
     res.status(200).json({
       success: true,
+      ...(check?.code ? { code: check.code, message: check.message } : {}),
       data: {
         status: payment.status,
         amount: payment.amount,
@@ -2011,7 +1875,13 @@ export const handlePaystackWebhook = async (req, res) => {
     const signature = req.headers["verif-hash"];
 
     if (!verifyWebhookSignature(event, signature)) {
-      console.warn(" Invalid Flutterwave webhook signature");
+      // Make a misconfiguration obvious in the Render logs (never log the hashes).
+      const why = !process.env.FLW_SECRET_HASH
+        ? "FLW_SECRET_HASH is not set on the server"
+        : !signature
+          ? "the request has no verif-hash header (set the secret hash in Flutterwave > Settings > Webhooks)"
+          : "verif-hash doesn't match FLW_SECRET_HASH (the secret hash in Flutterwave must equal FLW_SECRET_HASH)";
+      console.error(` Flutterwave webhook REJECTED: ${why}. event=${event?.event || "?"} tx_ref=${event?.data?.tx_ref || event?.data?.reference || "?"} ip=${req.ip}. Payments are still confirmed by the background check.`);
       return res
         .status(400)
         .json({ success: false, message: "Invalid signature" });
@@ -2028,92 +1898,16 @@ export const handlePaystackWebhook = async (req, res) => {
 
     //  Charge success 
     if (eventType === "charge.completed" && status === "successful") {
-      const payment =
-        (await Payment.findOne({ gatewayReference: txRef })) ||
-        (await Payment.findOne({ paystackReference: txRef })) ||
-        (await Payment.findOne({ checkoutRefs: txRef })); // a reopened checkout page
-
-      // Don't trust the webhook body alone: ask Flutterwave for the
-      // transaction and check the full amount was paid (a bank transfer can
-      // be for less than the fare).
-      let verified = null;
-      if (payment && payment.status !== "successful") {
-        const v = await verifyPayment(txRef);
-        verified = v.success && v.data?.status === "success" ? v.data : null;
-        if (!paidInFull(payment, verified)) {
-          console.warn(` Webhook for ${txRef} not accepted: expected ${payment.amount}, verified ${verified?.amount ?? "none"}`);
-          payment.metadata = {
-            ...payment.metadata,
-            amountMismatch: { expected: payment.amount, received: verified?.amount ?? event.data?.amount ?? null, currency: verified?.currency, at: new Date() },
-          };
-          payment.markModified("metadata");
-          await payment.save();
-          return res.status(200).json({ success: true });
-        }
-      }
-
-      if (payment && payment.status !== "successful") {
-        payment.status = "successful";
-        payment.paidAt = new Date();
-        payment.verifiedAt = new Date();
-        payment.webhookData = event.data;
-        // Checkout page: record how they actually paid (card, bank transfer, OPay...).
-        const channel = String(verified?.channel || verified?.payment_type || event.data?.payment_type || "").toLowerCase();
-        if (payment.paymentMethod === "checkout" && channel) {
-          payment.paymentMethod = channel.includes("opay") ? "opay" : channel.includes("transfer") || channel === "account" ? "bank_transfer" : channel.includes("ussd") ? "ussd" : "card";
-        }
-        payment.metadata = {
-          ...payment.metadata,
-          escrowStatus: "held",
-          escrowHeldAt: new Date(),
-          flwRef,
-        };
-        payment.markModified("metadata");
-        await payment.save();
-
-        const delivery = await Delivery.findById(payment.deliveryId);
-        if (delivery) {
-          delivery.payment.status = "paid";
-          delivery.payment.paidAt = new Date();
-          delivery.waitingForPayment = false;
-          await delivery.save();
-
-          // Tell the customer too (push, and WhatsApp if they booked there)
-          await sendNotification({
-            userId: payment.customerId,
-            type: "payment",
-            subType: "payment_success",
-            title: "Payment Confirmed",
-            message: `We received ${payment.amount.toLocaleString()} NGN for delivery #${delivery.referenceId}. Thank you!`,
-            data: {
-              type: "payment_success",
-              deliveryId: delivery._id,
-              paymentId: payment._id,
-            },
-          });
-
-          if (delivery.driverId) {
-            const driver = await Driver.findById(delivery.driverId).populate(
-              "userId",
-            );
-            if (driver?.userId) {
-              await sendNotification({
-                userId: driver.userId._id,
-                title: " Payment Confirmed!",
-                message: `Customer completed payment for delivery #${delivery.referenceId}. You can now start the delivery!`,
-                data: {
-                  type: "payment_confirmed",
-                  deliveryId: delivery._id,
-                  paymentId: payment._id,
-                  amount: payment.amount,
-                  canStartDelivery: true,
-                },
-              });
-            }
-          }
-        }
-
-        console.log(" Payment updated via webhook:", txRef);
+      const payment = await findPaymentByReference(txRef);
+      if (!payment) {
+        console.warn(` Webhook: no payment found for tx_ref ${txRef}`);
+      } else if (payment.status !== "successful") {
+        // Don't trust the webhook body alone: ask Flutterwave for this tx_ref
+        // and check the full amount was paid. Shared with the status check,
+        // so the payment is marked paid exactly once.
+        const r = await reconcilePayment(payment, { force: true, refs: [txRef], source: "webhook", webhookData: event.data, allowFail: false, anyFailed: true });
+        if (r.code === "AMOUNT_MISMATCH") console.warn(` Webhook for ${txRef} not accepted: amount doesn't match`);
+        else if (r.status !== "successful") console.warn(` Webhook for ${txRef}: Flutterwave says ${r.gatewayStatus || "not paid"}; left as ${r.status}`);
       }
     }
 
@@ -3217,52 +3011,24 @@ export const submitOtp = async (req, res) => {
       });
     }
 
-    //  OTP accepted  mark payment successful
-    payment.status = "successful";
-    payment.paidAt = new Date();
-    payment.verifiedAt = new Date();
-    payment.webhookData = otpResult.data;
-    payment.metadata = {
-      ...payment.metadata,
-      requiresOtp: false,
-      otpVerifiedAt: new Date(),
-      escrowStatus: "held",
-      escrowHeldAt: new Date(),
+    //  OTP accepted  mark payment successful (shared with the webhook: once only)
+    const marked = await markPaymentPaid(payment, {
+      source: "otp",
       flwRef: otpResult.data?.flw_ref,
-    };
-    //  Required for Mixed schema fields
-    payment.markModified("metadata");
-    await payment.save();
-
-    // Update delivery
-    const delivery = await Delivery.findById(payment.deliveryId);
-    if (delivery) {
-      delivery.payment.status = "paid";
-      delivery.payment.paidAt = new Date();
-      await delivery.save();
-    }
-
-    await sendNotification({
-      userId: customer._id,
-      title: " Payment Successful",
-      message: `Your payment of ${payment.amount.toLocaleString()} is confirmed. Finding a driver for you...`,
-      data: {
-        type: "payment_successful",
-        deliveryId: payment.deliveryId,
-        paymentId: payment._id,
-        amount: payment.amount,
-      },
+      webhookData: otpResult.data,
+      extraMetadata: { requiresOtp: false, otpVerifiedAt: new Date() },
     });
+    const paid = marked.payment || payment;
 
     return res.status(200).json({
       success: true,
       message: "Payment completed successfully!",
       data: {
-        paymentId: payment._id,
+        paymentId: paid._id,
         reference: reference,
-        amount: payment.amount,
-        deliveryId: payment.deliveryId,
-        paidAt: payment.paidAt,
+        amount: paid.amount,
+        deliveryId: paid.deliveryId,
+        paidAt: paid.paidAt,
       },
     });
   } catch (error) {
@@ -3359,35 +3125,11 @@ export const submitPin = async (req, res) => {
 
     // PIN accepted and payment successful immediately
     if (pinData?.status === "success") {
-      payment.status = "successful";
-      payment.paidAt = new Date();
-      payment.verifiedAt = new Date();
-      payment.webhookData = pinData;
-      payment.metadata = {
-        ...payment.metadata,
-        requiresPin: false,
-        escrowStatus: "held",
-        escrowHeldAt: new Date(),
-      };
-      await payment.save();
-
-      const delivery = await Delivery.findById(payment.deliveryId);
-      if (delivery) {
-        delivery.payment.status = "paid";
-        delivery.payment.paidAt = new Date();
-        await delivery.save();
-      }
-
-      await sendNotification({
-        userId: customer._id,
-        title: " Payment Successful",
-        message: `Your payment of ${payment.amount.toLocaleString()} is confirmed. Finding a driver for you...`,
-        data: {
-          type: "payment_successful",
-          deliveryId: payment.deliveryId,
-          paymentId: payment._id,
-          amount: payment.amount,
-        },
+      await markPaymentPaid(payment, {
+        source: "pin",
+        flwRef: pinData.flw_ref,
+        webhookData: pinData,
+        extraMetadata: { requiresPin: false },
       });
 
       return res.status(200).json({

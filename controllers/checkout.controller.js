@@ -66,6 +66,15 @@ export const createCheckout = async (req, res) => {
     const payment = await Payment.findOne({ ...filter, customerId: user._id, purpose: { $ne: "commission" } }).sort({ createdAt: -1 });
     if (!payment) return fail(res, 404, "NO_PAYMENT", "No payment is waiting for this booking");
     if (payment.status === "successful") return fail(res, 400, "ALREADY_PAID", "This booking is already paid");
+    if (payment.status === "refunded") return fail(res, 400, "REFUNDED", "This booking's payment was refunded. Book again.");
+    // A new attempt after a failed one: back to pending so the status check
+    // (and the background check) ask Flutterwave about it again.
+    if (payment.status === "failed") {
+      await Payment.updateOne(
+        { _id: payment._id, status: "failed" },
+        { $set: { status: "pending" }, $unset: { failureReason: "", "metadata.failedBy": "", "metadata.failedAt": "", "metadata.failureCode": "" } }
+      );
+    }
 
     const base = {
       amount: payment.amount,

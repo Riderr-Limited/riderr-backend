@@ -16,6 +16,8 @@
 import mongoose from "mongoose";
 import Delivery from "../../models/delivery.models.js";
 import Ride from "../../models/ride.model.js";
+import Payment from "../../models/payments.models.js";
+import { reconcilePayment } from "../payments/paymentConfirm.service.js";
 import Driver from "../../models/riders.models.js";
 import { sendNotification, NotificationTemplates } from "../../utils/notification.js";
 import { refundRide } from "../payments/ridePayment.service.js";
@@ -509,6 +511,12 @@ const expireUnpaidRides = async (io) => {
     .lean();
   let expired = 0;
   for (const { _id } of stale) {
+    // The customer may have paid without the webhook arriving: ask Flutterwave first.
+    const pay = await Payment.findOne({ rideId: _id, paymentMethod: { $ne: "cash" }, status: { $in: ["pending", "processing", "failed"] } }).sort({ createdAt: -1 });
+    if (pay) {
+      const r = await reconcilePayment(pay).catch(() => null);
+      if (r?.status === "successful") continue;
+    }
     const ride = await Ride.findOneAndUpdate(
       { _id, status: "searching", driverId: null, "payment.status": { $nin: ["paid", "refunded"] } },
       {

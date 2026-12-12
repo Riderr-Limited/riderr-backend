@@ -163,7 +163,7 @@ There are two kinds of rider:
 
 1. `POST /payments/checkout` with exactly one of `{ "deliveryId" }`, `{ "rideId" }` or `{ "errandId" }`, plus `"redirectUrl": "https://riderr.ng/app/payment-done"`. For a delivery, use `data.deliveryId` from `POST /deliveries/request` (or send `{ "reference": data.payment.reference }`).
 2. Response: `{ link, reference, amount, currency, channels, expiresAt }`. **Redirect the browser to `link`** (`window.location.href = link`).
-3. Flutterwave sends the customer back to `redirectUrl` with `?status=...&tx_ref=...`. On that page, poll `GET /payments/status/:reference` every 3-5 seconds until it's paid (up to a minute), then open the booking. Don't trust `status` in the URL on its own.
+3. Flutterwave sends the customer back to `redirectUrl` with `?status=...&tx_ref=...`. On that page, poll `GET /payments/status/:reference` every 3-5 seconds until it's paid (up to a minute), then open the booking. Don't trust `status` in the URL on its own. The status call asks Flutterwave directly while the payment is pending, so it works even if the webhook is late. `failed` means "offer Try again" (a new checkout link). `code: "AMOUNT_MISMATCH"` means they paid less than the fare: show `message`.
 
 - `redirectUrl` must be on `riderr.ng` (or `localhost` for development); anything else is ignored.
 - Calling it again (the customer came back without paying) gives a fresh link for the same payment.

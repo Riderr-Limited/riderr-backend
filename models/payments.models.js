@@ -344,9 +344,15 @@ paymentSchema.pre("save", function () {
   this.$locals.becameRefunded = this.isModified("status") && this.status === "refunded";
 });
 
-paymentSchema.post("save", async function (doc) {
+/**
+ * Update the job a payment belongs to after its status changes (commission
+ * applied, errand / ride marked paid or refunded). Runs after every save, and
+ * is called directly by code that changes the status with an atomic update
+ * (services/payments/paymentConfirm.service.js), which skips save hooks.
+ */
+export async function syncLinkedJob(doc, { becameSuccessful = false, becameRefunded = false } = {}) {
   if (doc.purpose === "commission") {
-    if (doc.$locals.becameSuccessful) {
+    if (becameSuccessful) {
       try {
         const { applyCommissionPayment } = await import("../services/payments/commission.service.js");
         await applyCommissionPayment(doc._id);
@@ -360,9 +366,9 @@ paymentSchema.post("save", async function (doc) {
   if (doc.errandId && doc.metadata?.kind === "errand") {
     try {
       const Errand = mongoose.model("Errand");
-      if (doc.$locals.becameSuccessful) {
+      if (becameSuccessful) {
         await Errand.updateOne({ _id: doc.errandId, paymentStatus: { $ne: "PAID" } }, { $set: { paymentStatus: "PAID" } });
-      } else if (doc.$locals.becameRefunded) {
+      } else if (becameRefunded) {
         await Errand.updateOne({ _id: doc.errandId }, { $set: { paymentStatus: "REFUNDED" } });
       }
     } catch (e) {
@@ -373,17 +379,21 @@ paymentSchema.post("save", async function (doc) {
   if (!doc.rideId) return;
   try {
     const Ride = mongoose.model("Ride");
-    if (doc.$locals.becameSuccessful) {
+    if (becameSuccessful) {
       await Ride.updateOne(
         { _id: doc.rideId, "payment.status": { $ne: "paid" } },
         { $set: { "payment.status": "paid", "payment.paidAt": doc.paidAt || new Date(), "payment.transactionId": doc.paystackReference } }
       );
-    } else if (doc.$locals.becameRefunded) {
+    } else if (becameRefunded) {
       await Ride.updateOne({ _id: doc.rideId }, { $set: { "payment.status": "refunded", "payment.refundedAt": new Date() } });
     }
   } catch (e) {
     console.error("Payment -> ride sync failed:", e.message);
   }
+}
+
+paymentSchema.post("save", async function (doc) {
+  await syncLinkedJob(doc, { becameSuccessful: doc.$locals.becameSuccessful, becameRefunded: doc.$locals.becameRefunded });
 });
 
 const Payment = mongoose.model("Payment", paymentSchema);
