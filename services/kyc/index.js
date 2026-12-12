@@ -26,6 +26,23 @@ export const getKycProvider = () => {
   return provider;
 };
 
+/**
+ * Who looks up plate numbers: the KYC provider if it can, otherwise Prembly
+ * when its key is set (only Prembly and the mock have lookupPlate).
+ * null = nobody can, so plate checks come back "unavailable".
+ */
+export const getPlateProvider = () => {
+  let provider = null;
+  try {
+    provider = getKycProvider();
+  } catch {
+    provider = null;
+  }
+  if (provider?.lookupPlate) return provider;
+  if (process.env.PREMBLY_SECRET_KEY) return premblyProvider;
+  return null;
+};
+
 export const kycConfig = () => ({
   // Guarantors are off by default; set KYC_REQUIRED_GUARANTORS=2 to require them again.
   requiredGuarantors: Number(process.env.KYC_REQUIRED_GUARANTORS || 0),

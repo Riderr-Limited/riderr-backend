@@ -15,6 +15,8 @@
 //   /api/v1/verification/api/nin_basic/         { number }          NIN lookup
 //   /api/v1/verification/api/nin_w_face/        { number, image }   NIN + selfie match
 //   /api/v1/verification/api/liveliness_check/  { image }           liveness
+//   /api/v1/verification/api/vehicle/           { vehicle_number }  plate number
+//                        (override with PREMBLY_PLATE_PATH if Prembly moves it)
 //
 // Sandbox keys return the same sample person ("GRACE CHIMAMANDA AMANDA") for
 // any NIN, so a test rider only passes the name check with that name.
@@ -33,6 +35,7 @@ const PATHS = {
   ninBasic: "/api/v1/verification/api/nin_basic/",
   ninWithFace: "/api/v1/verification/api/nin_w_face/",
   liveness: "/api/v1/verification/api/liveliness_check/",
+  plate: () => process.env.PREMBLY_PLATE_PATH || "/api/v1/verification/api/vehicle/",
 };
 
 const key = () => {
@@ -139,6 +142,25 @@ export default {
     }
     if (isNotFound(r)) return { found: false };
     throw failure("NIN lookup", r);
+  },
+
+  /** Vehicle on the national register: make and colour (no owner name). */
+  async lookupPlate(plate) {
+    const r = await post(PATHS.plate(), { vehicle_number: String(plate) });
+    if (succeeded(r.json)) {
+      const d = r.json.data || {};
+      const vehicleName = d.vehicle_name || d.vehicleName || d.vehicle_make || d.make || null;
+      const vehicleColor = d.vehicle_color || d.vehicleColor || d.color || d.colour || null;
+      if (!vehicleName && !vehicleColor) return { found: false };
+      return { found: true, vehicleName, vehicleColor, providerRef: ref(r.json) };
+    }
+    // A 404 without Prembly's response_code means the URL is wrong, not that
+    // the plate doesn't exist: never tell the rider "not found" for that.
+    if (r.status === 404 && r.json?.response_code == null) {
+      throw unavailable(`Plate lookup: endpoint not found (HTTP 404) at ${PATHS.plate()}. Set PREMBLY_PLATE_PATH.`, 404);
+    }
+    if (isNotFound(r)) return { found: false };
+    throw failure("Plate lookup", r);
   },
 
   async checkLiveness(selfieBase64) {

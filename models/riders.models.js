@@ -51,7 +51,21 @@ const KycSchema = new mongoose.Schema(
       status: { type: String, enum: CHECK_STATUSES, default: "not_started" },
       submittedAt: Date,
       failureReason: String,
-      verifiedAt: Date
+      verifiedAt: Date,
+      // Latest plate-number lookup on the national register (Prembly), see
+      // services/kyc/plate.service.js. Only informs the admin; never approves.
+      plate: {
+        status: { type: String, enum: ["verified", "mismatch", "not_found", "unavailable"] },
+        plateNumber: String,
+        vehicleName: String,
+        vehicleColor: String,
+        matches: { make: { type: Boolean, default: null }, color: { type: Boolean, default: null } },
+        message: String,
+        checkedAt: Date,
+        providerRef: String
+      },
+      // When paid lookups were made (for the daily limit).
+      plateLookups: { type: [Date], default: undefined, select: false }
     },
 
     // Off by default (KYC_REQUIRED_GUARANTORS=0); set it to 2 to require them again.
