@@ -1180,6 +1180,12 @@ Set these in the hosting dashboard (Render), not only in `.env`. All are optiona
 | `EARNINGS_MIN_WITHDRAWAL` | `100` | Smallest earnings withdrawal (never below ₦100) |
 | `KYC_PLATE_LOOKUPS_PER_DAY` | `5` | Paid plate-number lookups per rider per 24 h |
 | `PAYMENT_CHECK_EVERY_SECONDS` | `10` | How often one pending payment may be checked with Flutterwave |
+| `DEVELOPER_PORTAL_URL` | none | The merchant developer portal's address, allowed by CORS ([DEVELOPER_PORTAL_API.md](DEVELOPER_PORTAL_API.md)) |
+| `MERCHANT_QUOTE_TTL_HOURS` | `24` | How long a merchant's delivery fee quote can be used |
+| `MERCHANT_API_RATE_LIMIT_PER_MIN` | `120` | Merchant API requests per minute per key |
+| `MERCHANT_SMS_DROPOFF_CODE` | `true` | Text the drop-off code to a merchant order's recipient. Needs `TWILIO_ACCOUNT_SID`, `TWILIO_AUTH_TOKEN` and `TWILIO_PHONE_NUMBER` |
+| `MERCHANT_WEBHOOK_TIMEOUT_MS` | `10000` | How long a merchant's webhook endpoint has to answer |
+| `MERCHANT_CHANGE_STREAM` | `true` | `false` turns off instant merchant updates; the 5-second check still sends them |
 | `PAYMENT_TRANSFER_EXPIRY_GRACE_MINUTES` | `30` | How long after a one-off transfer account expires before an unpaid transfer is marked failed |
 | `PREMBLY_PLATE_PATH` | `/api/v1/verification/api/vehicle/` | Prembly's plate endpoint, if Prembly moves it |
 | `RIDER_SHIFT_REMINDER_MINUTES` | `15` | How early shift reminders go out |

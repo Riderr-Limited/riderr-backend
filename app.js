@@ -11,6 +11,7 @@ import newDeliveryRoutes from "./routes/newDelivery.routes.js";
 import testRoutes from "./routes/test.routes.js";
 import partnerDeliveryRoutes from "./routes/partnerDelivery.routes.js";
 import partnerAdminRoutes from "./routes/partnerAdmin.routes.js";
+import merchantPortalRoutes from "./routes/merchantPortal.routes.js";
 import whatsappRoutes from "./routes/whatsapp.routes.js";
 
 const app = express();
@@ -46,6 +47,8 @@ const corsOptions = {
       // Add your actual deployed backend URL
       process.env.FRONTEND_URL,
       process.env.CLIENT_URL,
+      // Merchant developer portal (see DEVELOPER_PORTAL_API.md)
+      process.env.DEVELOPER_PORTAL_URL,
     ].filter(Boolean);
 
     if (allowedOrigins.includes(origin)) {
@@ -189,13 +192,15 @@ app.use("/api/docs", swaggerUi.serve, swaggerUi.setup(swaggerSpec, { explorer: t
 app.get("/api/docs.json", (req, res) => res.json(swaggerSpec));
 
 /**
- * External Partner API (ecommerce/marketplace delivery integration)
- * Fully separate auth (API key/secret) and routes from the main app API below.
+ * Merchant API (online shops send deliveries from their own site), its
+ * developer portal, and the admin side. See MERCHANT_API.md,
+ * DEVELOPER_PORTAL_API.md and ADMIN_API.md.
  * Mounted BEFORE apiRoutes because index.route.js ends with a catch-all
  * 404 handler for any unmatched /api/* path, which would otherwise
  * swallow these requests before they ever reach these routers.
  */
-app.use("/api/partner/v1", partnerDeliveryRoutes);
+app.use("/api/partner/v1", partnerDeliveryRoutes); // merchant's server, secret key
+app.use("/api/merchant", merchantPortalRoutes);    // developer portal, merchant login
 app.use("/api/admin/partners", partnerAdminRoutes);
 
 /**

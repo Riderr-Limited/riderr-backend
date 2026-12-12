@@ -1,31 +1,46 @@
 /**
  * @swagger
  * tags:
- *   name: Partner Admin
- *   description: Admin-only management of external Partner API credentials
+ *   name: Merchant Admin
+ *   description: Admin-only management of merchants using the Merchant API (approval, credit limit, balance, settlements)
  */
 import express from "express";
 import { authenticate, adminOnly } from "../middlewares/auth.middleware.js";
 import {
-  createPartner,
   listPartners,
+  getBillingOverview,
   getPartner,
+  approvePartner,
+  rejectPartner,
   suspendPartner,
   activatePartner,
-  regeneratePartnerSecret,
+  setCreditLimit,
+  getPartnerLedger,
+  addSettlement,
+  addAdjustment,
+  getPartnerWebhookEvents,
 } from "../controllers/partnerAdmin.controller.js";
 import { validateObjectIds } from "../middlewares/validateObjectIds.js";
+import { merchantErrorHandler } from "../services/partner/common.js";
 
 const router = express.Router();
 validateObjectIds(router);
 
 router.use(authenticate, adminOnly);
 
-router.post("/", createPartner);
 router.get("/", listPartners);
+router.get("/billing/summary", getBillingOverview);
 router.get("/:partnerId", getPartner);
+router.patch("/:partnerId/approve", approvePartner);
+router.patch("/:partnerId/reject", rejectPartner);
 router.patch("/:partnerId/suspend", suspendPartner);
 router.patch("/:partnerId/activate", activatePartner);
-router.post("/:partnerId/regenerate-secret", regeneratePartnerSecret);
+router.patch("/:partnerId/credit-limit", setCreditLimit);
+router.get("/:partnerId/ledger", getPartnerLedger);
+router.post("/:partnerId/settlements", addSettlement);
+router.post("/:partnerId/adjustments", addAdjustment);
+router.get("/:partnerId/webhook-events", getPartnerWebhookEvents);
+
+router.use(merchantErrorHandler);
 
 export default router;

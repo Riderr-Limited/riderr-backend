@@ -8,7 +8,8 @@
     "dev": "nodemon index.js",
     "create-admin": "node scripts/createAdmin.js",
     "create-super-admin": "node scripts/createSuperAdmin.js",
-    "seed-test": "node scripts/seedTestDeliveries.js"
+    "seed-test": "node scripts/seedTestDeliveries.js",
+    "test": "node tests/merchant.e2e.mjs"
   },
   "repository": {
     "type": "git",
@@ -54,6 +55,7 @@
     "validator": "^13.15.23"
   },
   "devDependencies": {
+    "mongodb-memory-server": "^10.4.3",
     "nodemon": "^3.1.11"
   }
 }

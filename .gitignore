@@ -1,3 +1,6 @@
 .env
 # Private KYC files (selfies). Never commit or serve publicly.
 private_uploads/
+
+# The MongoDB binary downloaded by `npm test` (mongodb-memory-server).
+node_modules/.cache/

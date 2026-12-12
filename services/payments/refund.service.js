@@ -23,6 +23,12 @@ const naira = (n) => `₦${Math.round(n || 0).toLocaleString()}`;
  * Returns the refund details, or { noRefundNeeded } when there is nothing to refund.
  */
 export const markRefundPending = (payment, { amount, reason, cancellationFee = 0, requestedBy = null } = {}) => {
+  // Merchant API orders: Riderr never received the shopper's money (the
+  // merchant did), so there is nothing to refund here. The merchant's balance
+  // handles it (services/partner/ledger.service.js).
+  if (payment.paymentMethod === "merchant_billed") {
+    return { noRefundNeeded: true, amount: 0, merchantBilled: true };
+  }
   if (payment.status === "refunded" || payment.refund?.status === "refunded") {
     return { alreadyRefunded: true, amount: payment.refund?.amount || 0 };
   }
@@ -67,6 +73,14 @@ export const completeManualRefund = async (paymentId, { adminUserId, reference, 
   }
   if (payment.paymentMethod === "cash") {
     return { success: false, status: 400, error: "Cash payments are not refunded through the app" };
+  }
+  if (payment.paymentMethod === "merchant_billed") {
+    return {
+      success: false,
+      status: 400,
+      code: "MERCHANT_BILLED",
+      error: "This is a merchant order: Riderr didn't receive the shopper's money. Correct the merchant's balance with an adjustment instead (POST /api/admin/partners/:partnerId/adjustments).",
+    };
   }
   if (payment.status !== "successful") {
     return { success: false, status: 400, error: `Only successful payments can be refunded (this one is ${payment.status})` };

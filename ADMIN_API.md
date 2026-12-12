@@ -5,7 +5,7 @@
 Every admin endpoint, grouped by dashboard screen: what it takes, what it returns and what it changes. The rider and customer apps are documented in [RIDERR_APP_API.md](RIDERR_APP_API.md), the riderr.ng website (customers, riders, companies) in [WEB_APP_API.md](WEB_APP_API.md), and the rider side alone in [DRIVER_API.md](DRIVER_API.md).
 
 Related docs:
-- **[PARTNER_ADMIN_API.md](PARTNER_ADMIN_API.md):** partner account management (`/api/admin/partners/...`).
+- **[MERCHANT_API.md](MERCHANT_API.md)** and **[DEVELOPER_PORTAL_API.md](DEVELOPER_PORTAL_API.md):** how online shops send deliveries from their own site, and their portal. The admin side is [section 15](#15-merchants).
 - **[UNASSIGNED_DELIVERY_FALLBACK_API.md](UNASSIGNED_DELIVERY_FALLBACK_API.md):** walkthrough for manually assigning a rider to an unassigned delivery.
 
 ## Conventions
@@ -39,7 +39,7 @@ Related docs:
 12. [Bonuses: challenges, peak pay, referrals](#12-bonuses-challenges-peak-pay-referrals)
 13. [Support tickets and chat](#13-support-tickets-and-chat)
 14. [Notifications, system and export](#14-notifications-system-and-export)
-15. [Partners](#15-partners)
+15. [Merchants](#15-merchants)
 16. [Error codes](#16-error-codes)
 17. [Known limitations](#17-known-limitations)
 
@@ -59,6 +59,9 @@ These need a person. Put them on the dashboard home page, each with a count badg
 | Open support tickets | `GET /admin/support-tickets?status=open` | Reply ([13](#13-support-tickets-and-chat)) |
 | Failed bonus withdrawals | `GET /admin/rider-withdrawals?status=failed` | Check the rider's bank account; they can retry |
 | Withdrawals to check | `GET /admin/rider-withdrawals?status=unsure&kind=earnings` | Check Flutterwave, then resolve ([11](#11-rider-payouts)) |
+| Merchants waiting for approval | `GET /admin/partners?status=pending_review` | Check the business, then approve or reject ([15](#15-merchants)) |
+| Merchants who owe Riderr | `GET /admin/partners/billing/summary` | Chase, then record payments ([15](#15-merchants)) |
+| Failed merchant deliveries | `GET /admin/deliveries?source=partner_api&status=failed` | Agree what happens with the merchant (no automatic charge) |
 
 Admins also get push notifications for:
 - every new delivery;
@@ -807,9 +810,63 @@ Counts per collection: `{ users, drivers, companies, deliveries, payments, suppo
 
 ---
 
-## 15. Partners
+## 15. Merchants
 
-Partner (business API) accounts: create, list, suspend, activate, and regenerate API secrets under `/admin/partners/...`. Documented separately: [PARTNER_ADMIN_API.md](PARTNER_ADMIN_API.md). Their deliveries appear in [Deliveries](#7-deliveries) with `source=partner_api`.
+Online shops that send deliveries from their own website through the [Merchant API](MERCHANT_API.md). They sign up themselves in the developer portal and can use test mode straight away. **An admin approves them before they can send real (live) deliveries.**
+
+**How money works:** the merchant collects the delivery fee from its shopper with the goods, and pays Riderr afterwards. Riderr keeps a ledger for each merchant:
+- **Delivery fee:** added when a delivery is delivered.
+- **Cancellation fee:** added when the merchant cancels after a rider was assigned. It's 10% of the fee, or 20% after pickup, the customer app's rule. Admin cancellations of merchant orders follow the same rule.
+- **Settlement:** a payment you record when the merchant pays.
+- **Adjustment:** a correction you add.
+
+**Riders are paid as for any delivery,** as soon as the drop-off code is checked: there's no shopper confirmation step. So Riderr pays riders before the merchant pays Riderr. The credit limit caps that exposure.
+
+Merchant deliveries are normal deliveries: they appear in [Deliveries](#7-deliveries) with `source=partner_api`, `partnerId` and `partnerOrderRef`, and can be assigned, reassigned and cancelled there. Their payment has `paymentMethod: "merchant_billed"`. They never enter the refund queue, because Riderr didn't take the shopper's money. Correct the merchant's balance with an adjustment instead.
+
+All endpoints are under `/admin/partners`. Errors have a `code`.
+
+### `GET /admin/partners?status=&search=&page=&limit=`
+
+Merchants, newest first, each with `owed`. `status`: `pending_review`, `active`, `rejected` or `suspended` (several, comma-separated). `search` matches business name, contact name or email.
+
+### `GET /admin/partners/:partnerId`
+
+The merchant's details as in the portal, plus:
+- `owner`: the portal login (`name`, `email`, `phone`, `emailVerified`, `lastLoginAt`);
+- `billing`: `owed`, `totals`, `inProgress`, `creditLimit`, `creditAvailable`;
+- `lastUsedAt` and `requestCount` for the API.
+
+Check `businessAddress`, `cacNumber` and `website` before approving.
+
+### Approval and access
+
+| Endpoint | Body | Effect |
+|---|---|---|
+| `PATCH /:partnerId/approve` | `{ creditLimit?, note? }` | `active`: live keys can be created. The merchant is notified and emailed |
+| `PATCH /:partnerId/reject` | `{ reason }` (required, the merchant sees it) | `rejected`: no API access in either mode |
+| `PATCH /:partnerId/suspend` | `{ reason }` (required) | `suspended`: both modes stop at once. Deliveries already sent carry on |
+| `PATCH /:partnerId/activate` | `{ note? }` | Undoes a suspension or rejection |
+| `PATCH /:partnerId/credit-limit` | `{ creditLimit }` | In naira; `0` = no limit. Once what the merchant owes plus the fees of its deliveries in progress would pass the limit, new orders get `402 CREDIT_LIMIT_REACHED` |
+
+### Money
+
+| Endpoint | Body | Notes |
+|---|---|---|
+| `GET /admin/partners/billing/summary` | | `totalOwed`, `merchantsOwing`, and `merchants: [{ partnerId, businessName, status, owed, creditLimit, lastEntryAt }]`, most owed first |
+| `GET /:partnerId/ledger?type=&from=&to=&page=` | | `{ billing, entries }`. Entry types: `delivery_fee`, `cancellation_fee`, `settlement`, `adjustment` |
+| `POST /:partnerId/settlements` | `{ amount, paymentReference?, paidAt?, note? }` | The merchant paid Riderr. `amount` > 0, in naira. The merchant is notified. Returns `{ entry, billing }` |
+| `POST /:partnerId/adjustments` | `{ amount, note, deliveryId? }` | Positive adds to what the merchant owes, negative reduces it. `note` is required. Use it for failed deliveries once you've agreed a charge, or to waive a fee |
+
+**Failed deliveries** (`status: failed`, set from [Deliveries](#7-deliveries)) aren't charged or paid out automatically: no rule has been decided yet. Agree it with the merchant, then add an adjustment if needed.
+
+### `GET /:partnerId/webhook-events?mode=live&status=&page=`
+
+The merchant's webhook log. Use it to help a merchant whose updates aren't arriving: `lastResponseStatus` and `lastError` show what their server answered.
+
+### Errors
+
+`MERCHANT_NOT_FOUND` (404), `ALREADY_ACTIVE` (409), `VALIDATION_FAILED` (400), `DELIVERY_NOT_FOUND` (404, an adjustment's `deliveryId`). `POST /admin/refunds/:paymentId/complete` on a merchant order's payment returns `400 MERCHANT_BILLED`.
 
 ---
 

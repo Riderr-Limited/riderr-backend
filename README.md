@@ -1,5 +1,7 @@
 # riderr-backend
 
+**Merchant API** (online shops sending deliveries from their own checkout): [MERCHANT_API.md](MERCHANT_API.md), portal: [DEVELOPER_PORTAL_API.md](DEVELOPER_PORTAL_API.md). **Testing:** run `npm test`, or follow [TESTING.md](TESTING.md).
+
 
 
 1. Enhanced Validation:
