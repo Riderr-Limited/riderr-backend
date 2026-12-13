@@ -22,8 +22,8 @@ export class PlateError extends Error {
 export const MAX_LOOKUPS_PER_DAY = () => Number(process.env.KYC_PLATE_LOOKUPS_PER_DAY || 5);
 const DAY_MS = 24 * 60 * 60 * 1000;
 
-/** Uppercase, no spaces or dashes: "kan-123 ab" -> "KAN123AB". */
-export const normalizePlate = (plate) => String(plate ?? "").toUpperCase().replace(/[\s-]+/g, "").trim();
+/** Uppercase, letters and digits only: "kan-123 ab" or "KAN/123/AB" -> "KAN123AB". Riders type separators as on the plate. */
+export const normalizePlate = (plate) => String(plate ?? "").toUpperCase().replace(/[\s\-\/.]+/g, "").trim();
 
 // Prembly's pattern: ^[A-Za-z]{2,}[a-zA-Z0-9]{5,}$
 const PATTERN = /^[A-Z]{2,}[A-Z0-9]{5,}$/;
@@ -31,11 +31,11 @@ export const isValidPlate = (normalized) => PATTERN.test(normalized);
 
 const escapeRegex = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 
-/** Another rider already has this plate (older records may have spaces or dashes in it). */
+/** Another rider already has this plate (older records may have spaces, dashes or slashes in it). */
 export const plateInUse = (normalized, driverId) =>
   Driver.exists({
     _id: { $ne: driverId },
-    plateNumber: new RegExp(`^${normalized.split("").map(escapeRegex).join("[\\s-]*")}$`, "i"),
+    plateNumber: new RegExp(`^${normalized.split("").map(escapeRegex).join("[\\s\\-/.]*")}$`, "i"),
   });
 
 const clean = (s) => String(s ?? "").toLowerCase().replace(/\s+/g, " ").trim();
