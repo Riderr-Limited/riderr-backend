@@ -83,3 +83,20 @@ export const outboundIp = async (axios) => {
     return { error: e.message };
   }
 };
+
+/** Which public IPs fresh connections leave from right now (Render rotates them). */
+export const sampleOutboundIps = async (axios, tries = 6) => {
+  const seen = new Set();
+  for (let i = 0; i < tries; i++) {
+    try {
+      const r = await axios.get("https://api.ipify.org?format=json", {
+        timeout: 10000,
+        httpsAgent: new https.Agent({ keepAlive: false }),
+      });
+      if (r.data?.ip) seen.add(r.data.ip);
+    } catch {
+      /* ignore one failed lookup */
+    }
+  }
+  return [...seen];
+};
