@@ -67,6 +67,7 @@ import {
   settleDriverCommission,
   listPayouts,
   retryPayout,
+  payoutSetupCheck,
 } from "../controllers/finance.controller.js";
 import { validateObjectIds } from "../middlewares/validateObjectIds.js";
 import {
@@ -210,6 +211,7 @@ router.get("/commissions", listCommissionOwed);
 router.get("/commissions/:driverId", getDriverCommission);
 router.post("/commissions/:driverId/settle", settleDriverCommission);
 router.get("/payouts", listPayouts);
+router.get("/payouts/setup-check", payoutSetupCheck);
 router.post("/payouts/:paymentId/retry", retryPayout);
 
 /**
