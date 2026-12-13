@@ -436,6 +436,19 @@ export const payoutSetupCheck = async (req, res) => {
         notes.push(`Riders have ${waitingTotal} waiting to withdraw but the payout balance is ${avail}. Top it up so every withdrawal can go through.`);
       }
     }
+    const ip = typeof setup.transferIp === "string" ? setup.transferIp : null;
+    if (setup.fixedIpProxy && !ip) {
+      problems.push(`The fixed-IP proxy (FLW_PROXY_URL) isn't working: ${setup.transferIp?.error || "no IP returned"}. Check the proxy URL on Render.`);
+    }
+    if (failed[0]?.failureCode === "PAYOUT_IP_NOT_WHITELISTED") {
+      problems.push(setup.fixedIpProxy
+        ? `The last withdrawal was blocked by Flutterwave's IP whitelist. Make sure the proxy's fixed IP${ip ? ` (${ip})` : ""} is on Flutterwave > Settings > IP Whitelisting.`
+        : "Flutterwave only accepts transfers from whitelisted IPs, and Render's IP keeps changing. Set up a static-IP proxy (e.g. QuotaGuard Static or Fixie), put its URL in FLW_PROXY_URL on Render, and whitelist its IP(s) in Flutterwave.");
+    }
+    if (!setup.fixedIpProxy && setup.transferIpsSeen?.length) {
+      notes.push(`Render is sending traffic from these addresses right now: ${setup.transferIpsSeen.join(", ")}. Make sure each one is on Flutterwave > Settings > IP Whitelisting (IPv4). Transfers refused because of the IP are retried automatically on a new connection.`);
+    }
+    if (ip) notes.push(`Transfers currently leave from ${ip}${setup.fixedIpProxy ? " (fixed-IP proxy)" : " (a Render address that can change)"}. This IP must be on Flutterwave's IP whitelist.`);
     if (setup.keyAccepted && !problems.length && failed[0]?.failureCode === "PAYOUT_NOT_ENABLED") {
       problems.push("Flutterwave says transfers aren't enabled on the account. Ask Flutterwave support to enable payouts.");
     }

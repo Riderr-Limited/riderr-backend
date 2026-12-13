@@ -1166,6 +1166,8 @@ Set these in the hosting dashboard (Render), not only in `.env`. All are optiona
 | `PREMBLY_LIVENESS_THRESHOLD` | `0.8` | Selfie liveness score needed to pass |
 | `KYC_GUARANTOR_LINK_BASE_URL` | `FRONTEND_URL` | Site hosting the guarantor page |
 | `FLW_SECRET_KEY`, `FLW_SECRET_HASH` | none, **required** | Flutterwave payments, payouts and webhook check |
+| `FLW_IP_RETRY_ATTEMPTS` | `8` | Without a proxy: how many fresh connections to try when Flutterwave refuses a transfer because of the IP whitelist |
+| `FLW_PROXY_URL` | none | Static-IP proxy for Flutterwave transfers (Flutterwave's IP whitelist). `QUOTAGUARDSTATIC_URL` / `FIXIE_URL` also work |
 | `PLATFORM_FEE_PERCENTAGE` | `10` | Riderr's commission; `RIDE_PLATFORM_FEE_PERCENTAGE` for rides |
 | `PLATFORM_BANK_NAME`, `PLATFORM_ACCOUNT_NUMBER`, `PLATFORM_ACCOUNT_NAME` | none | Fallback transfer account. Placeholders are refused; without a real account, customers are asked to pay by card |
 | `COMMISSION_OWED_LIMIT` | `5000` | Cash commission a rider can owe before being blocked (`0` = no limit) |

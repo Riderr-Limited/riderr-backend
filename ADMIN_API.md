@@ -641,8 +641,8 @@ In-app job earnings are fare minus commission. They're earned when a ride comple
 | `failureCode` | Fix |
 |---|---|
 | `PAYOUT_BALANCE_LOW` | Fund the NGN payout balance in Flutterwave (or settle collections to the Flutterwave balance) |
-| `PAYOUT_IP_NOT_WHITELISTED` | Add Render's outbound IPs in Flutterwave, or turn IP whitelisting off |
-| `PAYOUT_NOT_ENABLED` | Ask Flutterwave to enable transfers |
+| `PAYOUT_IP_NOT_WHITELISTED` | Flutterwave only accepts transfers from whitelisted IPs and Render's IP changes. Set `FLW_PROXY_URL` (static-IP proxy) and whitelist its IP |
+| `PAYOUT_NOT_ENABLED` | Ask Flutterwave to enable transfers (also shown for "This request cannot be processed. Please contact your account administrator") |
 | `PAYOUT_KEY_REJECTED` | Check `FLW_SECRET_KEY` on Render |
 | `PAYOUT_BANK_DETAILS` | The rider's bank refused it; the rider fixes their account |
 
@@ -653,7 +653,7 @@ In-app job earnings are fare minus commission. They're earned when a ride comple
     "ok": false,
     "problems": ["Flutterwave rejected FLW_SECRET_KEY. Copy the live Secret key again from Flutterwave > Settings > API keys and paste it into Render (no spaces or quotes), then redeploy. If IP whitelisting is on, also add Render's outbound IPs."],
     "notes": [],
-    "flutterwave": { "keyType": "live", "keyAccepted": false, "ngnBalance": null, "httpStatus": 401, "flutterwaveMessage": "Invalid authorization key" },
+    "flutterwave": { "keyType": "live", "keyAccepted": false, "ngnBalance": null, "httpStatus": 401, "flutterwaveMessage": "Invalid authorization key", "fixedIpProxy": true, "transferIp": "203.0.113.10" },
     "ridersWaitingToWithdraw": { "total": 5100, "jobs": 3 },
     "recentFailedWithdrawals": [ { "id": "...", "kind": "earnings", "amount": 1700, "status": "failed", "failureCode": "PAYOUT_KEY_REJECTED", "flutterwaveSaid": "Invalid authorization key", "at": "..." } ] } }
 ```
@@ -665,9 +665,16 @@ In-app job earnings are fare minus commission. They're earned when a ride comple
 | `notes` | Warnings, e.g. the balance is lower than what riders are waiting to withdraw |
 | `flutterwave.keyType` | `live`, `test` (wrong for production) or `missing` |
 | `flutterwave.ngnBalance` | `{ available, ledger }`. Withdrawals are paid from `available` |
+| `flutterwave.transferIp` | The public IP Flutterwave sees for transfers. **This must be on Flutterwave → Settings → IP Whitelisting.** `{ error }` if it couldn't be looked up |
+| `flutterwave.transferIpsSeen` | Without a proxy: the Render addresses fresh connections used during the check. Whitelist each one (IPv4) |
+| `flutterwave.fixedIpProxy` | `true` when transfers go through the static-IP proxy (`FLW_PROXY_URL`) |
 | `recentFailedWithdrawals[].flutterwaveSaid` | Flutterwave's own words for the last 5 failures |
 
 Failed transfers are also logged in Render as `Flutterwave REFUSED transfer ref=...: <reason>`.
+
+**Fixed IP for transfers.** Flutterwave only accepts API transfers from IPs on your whitelist, and Render sends traffic from a changing pool of addresses. Get a static-IP proxy (QuotaGuard Static, Fixie, or any HTTP proxy on a server with a fixed IP), set its URL on Render as `FLW_PROXY_URL` (e.g. `http://user:pass@host:9293`; `QUOTAGUARDSTATIC_URL` and `FIXIE_URL` also work), and whitelist the proxy's IP(s) in Flutterwave. Only transfer calls and the setup check use it.
+
+Without a proxy, a transfer Flutterwave refuses only because of the IP (nothing is created, no money moves) is retried straight away on a new connection, up to `FLW_IP_RETRY_ATTEMPTS` times (default 8), in case it leaves from a whitelisted Render address. Other refusals and timeouts are never retried this way. The connection is a tunnel, so the proxy can't see the secret key or the request.
 
 **`status: "unsure"`:** the transfer request timed out, so it may or may not have gone. The jobs are held until you check. The same applies to a withdrawal stuck in `processing` for over 10 minutes (the server stopped in the middle of it):
 
