@@ -24,7 +24,7 @@ const generateVerificationCode = (length = 6) => {
 };
 
 // Generate JWT tokens
-const generateAccessToken = (payload) => {
+export const generateAccessToken = (payload) => {
   return jwt.sign(
     payload,
     process.env.JWT_SECRET || "fallback-secret-key-change-in-production",
@@ -32,7 +32,7 @@ const generateAccessToken = (payload) => {
   );
 };
 
-const generateRefreshToken = (payload) => {
+export const generateRefreshToken = (payload) => {
   return jwt.sign(
     payload,
     process.env.JWT_REFRESH_SECRET ||
@@ -744,6 +744,21 @@ export const signIn = async (req, res) => {
       });
     }
 
+    // Accounts created with Google/Apple have no password until one is set
+    // through "Forgot password". Say how to get in rather than "wrong password".
+    if (!user.password) {
+      const providers = ["google", "apple"]
+        .filter((p) => user.authProviders?.[p]?.sub)
+        .map((p) => (p === "google" ? "Google" : "Apple"));
+      const via = providers.length ? providers.join(" or ") : "Google or Apple";
+      return res.status(400).json({
+        success: false,
+        code: "PASSWORD_NOT_SET",
+        providers: providers.map((p) => p.toLowerCase()),
+        message: `This account uses ${via} sign-in. Continue with ${via}, or use "Forgot password" to create a password.`,
+      });
+    }
+
     // Check password
     const isPasswordValid = await bcrypt.compare(password, user.password);
 
@@ -1044,6 +1059,7 @@ export const resetPassword = async (req, res) => {
 
     // Update password and clear reset tokens
     user.password = hashedPassword;
+    user.hasPassword = true;
     user.resetPasswordToken = null;
     user.resetPasswordExpires = null;
     user.failedLoginAttempts = 0;
@@ -1076,46 +1092,50 @@ export const changePassword = async (req, res) => {
     const { currentPassword, newPassword } = req.body;
     const userId = req.user._id;
 
-    if (!currentPassword || !newPassword) {
+    if (!newPassword || newPassword.length < 6) {
       return res.status(400).json({
         success: false,
-        message: "Current and new passwords are required",
-      });
-    }
-
-    if (currentPassword === newPassword) {
-      return res.status(400).json({
-        success: false,
-        message: "New password must be different",
-      });
-    }
-
-    if (newPassword.length < 6) {
-      return res.status(400).json({
-        success: false,
-        message: "Password must be at least 6 characters",
+        message: !newPassword ? "New password is required" : "Password must be at least 6 characters",
       });
     }
 
     const user = await User.findById(userId).select("+password");
 
-    // Verify current password
-    const isMatch = await bcrypt.compare(currentPassword, user.password);
-    if (!isMatch) {
-      return res.status(401).json({
-        success: false,
-        message: "Current password is incorrect",
-      });
+    // Google/Apple accounts without a password can set one directly: they
+    // are already signed in and have no current password to confirm.
+    const settingFirstPassword = !user.password;
+
+    if (!settingFirstPassword) {
+      if (!currentPassword) {
+        return res.status(400).json({
+          success: false,
+          message: "Current and new passwords are required",
+        });
+      }
+      if (currentPassword === newPassword) {
+        return res.status(400).json({
+          success: false,
+          message: "New password must be different",
+        });
+      }
+      const isMatch = await bcrypt.compare(currentPassword, user.password);
+      if (!isMatch) {
+        return res.status(401).json({
+          success: false,
+          message: "Current password is incorrect",
+        });
+      }
     }
 
     // Hash and save new password
     user.password = await bcrypt.hash(newPassword, 10);
-    user.refreshToken = null; // Force re-login
-    await user.save();
+    user.hasPassword = true;
+    if (!settingFirstPassword) user.refreshToken = null; // Force re-login
+    await user.save({ validateModifiedOnly: true });
 
     res.status(200).json({
       success: true,
-      message: "Password changed successfully",
+      message: settingFirstPassword ? "Password set successfully" : "Password changed successfully",
     });
   } catch (error) {
     console.error(" Change password error:", error);
@@ -1326,6 +1346,9 @@ export const getMe = async (req, res) => {
       success: true,
       data: {
         ...userObject,
+        hasPassword: user.hasPassword !== false,
+        linkedProviders: ["google", "apple"].filter((p) => user.authProviders?.[p]?.sub),
+        needsProfile: !user.phone,
         driverProfile: driverProfile
           ? {
               _id: driverProfile._id,

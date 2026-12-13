@@ -19,6 +19,7 @@ import startRiderProgramsJob from "./jobs/riderPrograms.js";
 import startPayoutRetryJob from "./jobs/payoutRetry.js";
 import startPaymentReconcileJob from "./jobs/paymentReconcile.js";
 import startPartnerEventsJob from "./jobs/partnerEvents.js";
+import { migrateUserIndexes } from "./utils/migrateUserIndexes.js";
 
 import path from "path";
 import { fileURLToPath } from "url";

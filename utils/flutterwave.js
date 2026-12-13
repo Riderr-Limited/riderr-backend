@@ -1,6 +1,8 @@
 import axios from "axios";
 import crypto from "crypto";
+import https from "https";
 import { createCipheriv } from "crypto";
+import { fixedIpAxiosOptions, outboundIp, proxyUrl, sampleOutboundIps } from "./fixedIpProxy.js";
 
 /**
  * Flutterwave 3DES-24 encryption required for inline card charges
@@ -458,17 +460,38 @@ export const createTransferRecipient = async ({ accountName, accountNumber, bank
 // 
 // INITIATE TRANSFER  (payout to company)
 // 
+// Flutterwave only accepts API transfers from whitelisted IPs. Render sends each
+// new connection from one of its shared addresses, so when Flutterwave refuses
+// purely because of the IP (nothing is created, no money moves) we try again on
+// a fresh connection, which may leave from a whitelisted address.
+const IP_REFUSAL = /whitelist/i;
+const transferIpAttempts = () => Math.max(1, Math.min(20, Number(process.env.FLW_IP_RETRY_ATTEMPTS || 8)));
+
 export const initiateTransfer = async (transferData) => {
+  // Always use V3 secret key  V4 OAuth tokens don't support payouts
+  console.log(` Transfer: ${transferData.amount} NGN to bank ${transferData.accountBank} ****${String(transferData.accountNumber || "").slice(-4)} ref=${transferData.reference}`);
+  const viaProxy = !!proxyUrl();
+  const attempts = viaProxy ? 1 : transferIpAttempts();
+  let last;
+  for (let attempt = 1; attempt <= attempts; attempt++) {
+    last = await postTransferOnce(transferData, viaProxy ? fixedIpAxiosOptions() : { httpsAgent: new https.Agent({ keepAlive: false }) });
+    if (last.success || !IP_REFUSAL.test(String(last.message || ""))) break;
+    if (attempt < attempts) {
+      console.warn(` Transfer ref=${transferData.reference}: left from a non-whitelisted IP, retrying on a new connection (${attempt}/${attempts})`);
+      await new Promise((r) => setTimeout(r, 400));
+    }
+  }
+  if (!last.success) {
+    // Show Flutterwave's real reason in the Render logs (e.g. "Invalid authorization key",
+    // "Insufficient balance", "IP not whitelisted"). Admins can also run
+    // GET /api/admin/payouts/setup-check to test the payout setup.
+    console.error(` Flutterwave REFUSED transfer ref=${transferData.reference}: ${last.httpStatus ? `HTTP ${last.httpStatus} ` : ""}${last.message}`);
+  }
+  return last;
+};
+
+async function postTransferOnce(transferData, connection) {
   try {
-    // Always use V3 secret key  V4 OAuth tokens don't support payouts
-    console.log(" Transfer payload:", JSON.stringify({
-      account_bank: transferData.accountBank,
-      account_number: transferData.accountNumber,
-      amount: transferData.amount,
-      currency: "NGN",
-      reference: transferData.reference,
-      beneficiary_name: transferData.beneficiaryName,
-    }, null, 2));
     const response = await axios.post(
       "https://api.flutterwave.com/v3/transfers",
       {
@@ -487,6 +510,7 @@ export const initiateTransfer = async (transferData) => {
           "Content-Type": "application/json",
         },
         timeout: 30000,
+        ...connection,
       }
     );
 
@@ -511,9 +535,48 @@ export const initiateTransfer = async (transferData) => {
   } catch (error) {
     return {
       success: false,
+      httpStatus: error.response?.status || null,
       message: error.response?.data?.message || error.message,
       error: error.response?.data || error.message,
     };
+  }
+}
+
+/**
+ * Can Riderr send payouts? Asks Flutterwave for the NGN balance with the
+ * secret key used for transfers. Read-only: no money moves.
+ */
+export const checkPayoutSetup = async () => {
+  const key = process.env.FLW_SECRET_KEY || "";
+  const keyType = !key ? "missing" : key.startsWith("FLWSECK_TEST") ? "test" : key.startsWith("FLWSECK-") ? "live" : "unrecognised";
+  const out = {
+    keyType,
+    keyAccepted: false,
+    ngnBalance: null,
+    flutterwaveMessage: null,
+    // The IP Flutterwave sees for transfers: this is what must be on the IP whitelist
+    fixedIpProxy: !!proxyUrl(),
+    transferIp: await outboundIp(axios),
+    // Without a proxy Render may use several addresses: these are the ones seen just now
+    transferIpsSeen: proxyUrl() ? undefined : await sampleOutboundIps(axios),
+  };
+  if (!key) return { ...out, flutterwaveMessage: "FLW_SECRET_KEY is not set on the server" };
+  if (key !== key.trim() || /\s|["']/.test(key)) out.keyWarning = "FLW_SECRET_KEY has spaces or quotes in it; remove them";
+  try {
+    const r = await axios.get("https://api.flutterwave.com/v3/balances/NGN", {
+      headers: { Authorization: `Bearer ${key}` },
+      timeout: 20000,
+      ...fixedIpAxiosOptions(),
+    });
+    const d = r.data?.data || {};
+    return {
+      ...out,
+      keyAccepted: true,
+      ngnBalance: { available: Number(d.available_balance ?? 0), ledger: Number(d.ledger_balance ?? 0) },
+      flutterwaveMessage: r.data?.message || null,
+    };
+  } catch (error) {
+    return { ...out, httpStatus: error.response?.status || null, flutterwaveMessage: error.response?.data?.message || error.message };
   }
 };
 
