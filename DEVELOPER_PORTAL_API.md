@@ -6,11 +6,13 @@ The developer portal is where online shops sign up, get their API keys, set up p
 
 To try the backend flow end to end before the portal exists, see [TESTING.md](TESTING.md).
 
+**Demo login.** Ask a backend developer for the demo merchant's login, so you can see every screen without signing up. They create it with `npm run seed-demo-merchant`, which prints the email, the password and a test API key. The account has a verified email and one pickup location, and works in test mode only. With `-- --approve` it's approved for live mode too; use that only on a staging database, because live deliveries go to real riders.
+
 Merchants' own developers integrate with the **Merchant API**, documented separately in [MERCHANT_API.md](MERCHANT_API.md). Link to it from the portal ("Docs"). Admin screens for approving merchants are in [ADMIN_API.md §15](ADMIN_API.md#15-merchants).
 
 ## Conventions
 
-- **Base URL:** `https://<riderr-api>/api`. Portal endpoints are under `/merchant`; login uses the normal `/auth` endpoints.
+- **Base URL:** `https://riderr-backend.onrender.com/api`. Portal endpoints are under `/merchant`; login uses the normal `/auth` endpoints. Example: `https://riderr-backend.onrender.com/api/merchant/account`.
 - **Auth:** `Authorization: Bearer <accessToken>` of a user with `role: "merchant"`.
   - No or a bad token returns `401`.
   - A logged-in non-merchant gets `403`.
@@ -19,7 +21,7 @@ Merchants' own developers integrate with the **Merchant API**, documented separa
 - **Money:** in naira (NGN).
 - **Times:** ISO 8601, UTC.
 - **Mode:** most screens show either **test** or **live** data. Put a test/live switch in the header, and pass `?mode=test` or `?mode=live` (the default is `test`).
-- **CORS:** the backend must list the portal's address in `DEVELOPER_PORTAL_URL` (e.g. `https://developers.riderr.ng`), or the browser blocks requests.
+- **CORS:** the browser only allows the portal to call the API from an approved address. `http://localhost:3000`, `:3001` and `:5173` work for local development. For the deployed portal, set `DEVELOPER_PORTAL_URL` on Render to its exact address (e.g. `https://developers.riderr.ng`, no trailing slash) and redeploy.
 
 ## Screens
 
