@@ -46,8 +46,12 @@ export const getPlateProvider = () => {
 export const kycConfig = () => ({
   // Guarantors are off by default; set KYC_REQUIRED_GUARANTORS=2 to require them again.
   requiredGuarantors: Number(process.env.KYC_REQUIRED_GUARANTORS || 0),
+  // Onboarding is NIN + vehicle (plate number and a photo) by default.
+  // The selfie / face match is off unless KYC_REQUIRE_SELFIE=true.
+  requireSelfie: process.env.KYC_REQUIRE_SELFIE === "true",
   // Documents the vehicle step needs (types from services/rider/documents.service.js).
-  vehicleDocs: (process.env.KYC_VEHICLE_DOCS || "vehicle_photo,vehicle_registration").split(",").map((s) => s.trim()).filter(Boolean),
+  // Set KYC_VEHICLE_DOCS=vehicle_photo,vehicle_registration to ask for papers again.
+  vehicleDocs: (process.env.KYC_VEHICLE_DOCS || "vehicle_photo").split(",").map((s) => s.trim()).filter(Boolean),
   maxNinAttempts: Number(process.env.KYC_MAX_NIN_ATTEMPTS || 3),
   maxFaceAttempts: Number(process.env.KYC_MAX_FACE_ATTEMPTS || 3),
   faceMatchThreshold: Number(process.env.KYC_FACE_MATCH_THRESHOLD || 0.8),

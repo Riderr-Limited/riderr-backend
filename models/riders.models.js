@@ -146,7 +146,8 @@ const DriverSchema = new mongoose.Schema(
 
     vehicleYear: {
       type: Number,
-      min: 1990,
+      // Same range the app and POST /api/kyc/vehicle accept.
+      min: 1980,
       max: new Date().getFullYear() + 1,
       default: null // Optional - can be updated later
     },

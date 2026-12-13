@@ -120,7 +120,7 @@ const recomputeStatus = (driver) => {
   if (["approved", "rejected"].includes(k.status)) return;
   const v = syncVehicle(driver);
   const ok = okCheck;
-  if (ok(k.nin.status) && ok(k.face.status) && ["pending", "passed"].includes(v.status) && guarantorsOk(k)) {
+  if (ok(k.nin.status) && faceOk(k) && ["pending", "passed"].includes(v.status) && guarantorsOk(k)) {
     if (k.status !== "pending_review") {
       k.status = "pending_review";
       k.submittedAt = new Date();
@@ -144,6 +144,8 @@ const guarantorLink = (token) => `${kycConfig().publicAppUrl}/guarantor/${token}
 
 const guarantorsOk = (k) => kycConfig().requiredGuarantors === 0 || k.guarantors.status === "passed";
 const okCheck = (s) => s === "passed" || s === "manual_review";
+/** The selfie only counts when KYC_REQUIRE_SELFIE=true. */
+const faceOk = (k) => !kycConfig().requireSelfie || okCheck(k.face.status);
 
 /** Vehicle step, worked out from the rider's documents (KYC_VEHICLE_DOCS). */
 export const vehicleState = (driver) => {
@@ -198,10 +200,20 @@ export const getStatus = async (userId) => {
 
   const guarantors = await Guarantor.find({ driverId: driver._id }).sort({ createdAt: 1 });
   const k = driver.kyc;
-  const { requiredGuarantors, maxNinAttempts, maxFaceAttempts } = kycConfig();
+  const { requiredGuarantors, maxNinAttempts, maxFaceAttempts, requireSelfie } = kycConfig();
 
-  // Individual riders are paid to their own account, so it's part of onboarding
-  // (it needs the NIN name, so it comes after the NIN check).
+  // The requirements can change (selfie / documents switched off), so bring
+  // the stored status up to date: a rider who has now done everything moves
+  // into the review queue without having to resubmit anything.
+  if (!["approved", "rejected"].includes(k.status)) {
+    recomputeStatus(driver);
+    if (driver.isModified()) await driver.save({ validateModifiedOnly: true });
+  }
+
+  // Individual riders are paid to their own account, so it's part of onboarding.
+  // It's checked against the NIN name, so it can't come before the NIN; it is
+  // asked for before the review wait, so the rider finishes everything in one
+  // sitting instead of coming back after approval.
   const hasBank = !!(driver.bankDetails?.accountNumber && driver.bankDetails?.verified);
   const vehicle = vehicleState(driver);
 
@@ -209,9 +221,10 @@ export const getStatus = async (userId) => {
   if (k.status === "approved") nextStep = hasBank ? null : "add_bank_account";
   else if (k.status === "rejected") nextStep = "contact_support";
   else if (!["passed", "manual_review"].includes(k.nin.status)) nextStep = "submit_nin";
-  else if (!["passed", "manual_review"].includes(k.face.status)) nextStep = "submit_selfie";
+  else if (requireSelfie && !okCheck(k.face.status)) nextStep = "submit_selfie";
   else if (!["pending", "passed"].includes(vehicle.status)) nextStep = "submit_vehicle";
   else if (!guarantorsOk(k)) nextStep = "add_guarantors";
+  else if (!hasBank) nextStep = "add_bank_account";
   else nextStep = "await_review";
 
   return {
@@ -230,7 +243,7 @@ export const getStatus = async (userId) => {
         failureReason: k.nin.failureReason
       },
       face: {
-        status: k.face.status,
+        status: requireSelfie ? k.face.status : "not_required",
         attemptsLeft: Math.max(0, maxFaceAttempts - k.face.attempts),
         failureReason: k.face.failureReason
       },
@@ -435,7 +448,7 @@ export const submitVehicle = async (user, files = [], body = {}) => {
   assertEditable(driver);
   const k = driver.kyc;
   if (!okCheck(k.nin.status)) throw new KycError("Verify your NIN first", 400, "NIN_REQUIRED");
-  if (!okCheck(k.face.status)) throw new KycError("Take your selfie first", 400, "SELFIE_REQUIRED");
+  if (!faceOk(k)) throw new KycError("Take your selfie first", 400, "SELFIE_REQUIRED");
 
   // Vehicle details the rider may correct here.
   const set = {};
@@ -907,7 +920,7 @@ export const approve = async (driverId, admin, note) => {
 
   const problems = [];
   if (k.nin.status !== "passed") problems.push(`NIN is ${k.nin.status}`);
-  if (k.face.status !== "passed") problems.push(`face check is ${k.face.status}`);
+  if (kycConfig().requireSelfie && k.face.status !== "passed") problems.push(`face check is ${k.face.status}`);
   const vehicle = vehicleState(driver);
   if (vehicle.missing.length) problems.push(`vehicle documents missing: ${vehicle.missing.join(", ")}`);
   else if (vehicle.status === "failed") problems.push("vehicle documents were rejected and need uploading again");
@@ -940,7 +953,16 @@ export const approve = async (driverId, admin, note) => {
   log(driver, "approved", admin._id, note);
   await driver.save();
 
-  await notify(driver.userId._id, "You're verified!", "Your Riderr account is approved. You can now go online and start earning.", {}, "driver_approved");
+  const hasBank = !!(driver.bankDetails?.accountNumber && driver.bankDetails?.verified);
+  await notify(
+    driver.userId._id,
+    "You're verified!",
+    hasBank
+      ? "Your Riderr account is approved. You can now go online and start earning."
+      : "Your Riderr account is approved. Add your bank account to start earning.",
+    {},
+    "driver_approved"
+  );
   return getReviewDetail(driverId);
 };
 

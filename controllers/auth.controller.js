@@ -6,6 +6,7 @@ import jwt from "jsonwebtoken";
 import mongoose from "mongoose";
 import { validationResult } from "express-validator";
 import { findReferrer } from "../services/rider/incentives.service.js";
+import { normalizePlate, plateInUse } from "../services/kyc/plate.service.js";
 import { 
   generateOTP, 
   sendVerificationEmail, 
@@ -558,19 +559,34 @@ export const signUpIndividualDriver = async (req, res) => {
   try {
     const { name, email, password, phone, vehicleType, plateNumber, vehicleColor, referralCode } = req.body;
 
-    const errors = [];
-    if (!name || String(name).trim().split(/\s+/).length < 2) errors.push("Enter your full name exactly as it appears on your NIN");
-    if (!email || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(String(email))) errors.push("A valid email is required");
-    if (!password || String(password).length < 8) errors.push("Password must be at least 8 characters");
-    if (!phone || !/^(?:\+234\d{10}|0\d{10})$/.test(String(phone).trim())) {
-      errors.push("Provide a valid Nigerian phone number (e.g. 08012345678 or +2348012345678)");
-    }
-    if (!["bike", "car", "van", "truck"].includes(vehicleType)) errors.push("vehicleType must be bike, car, van or truck");
-    if (!plateNumber || String(plateNumber).trim().length < 5) errors.push("A valid plate number is required");
-    if (!vehicleColor) errors.push("Vehicle color is required");
-    if (errors.length) {
+    // Same rules as the User/Driver models, so bad input gets a clear 400 here
+    // instead of a validation crash (500) at save time. `field` tells the app
+    // which input to highlight.
+    const cleanName = String(name || "").trim().replace(/\s+/g, " ");
+    const cleanEmail = String(email || "").toLowerCase().trim();
+    const cleanPhone = String(phone || "").replace(/[\s\-()]/g, "");
+    const cleanPlate = normalizePlate(plateNumber);
+    const cleanColor = String(vehicleColor || "").trim().replace(/\s+/g, " ").slice(0, 40);
+
+    const fieldErrors = [];
+    const bad = (field, message) => fieldErrors.push({ field, message });
+    if (cleanName.split(" ").length < 2 || cleanName.length > 100) bad("name", "Enter your full name exactly as it appears on your NIN");
+    if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(cleanEmail)) bad("email", "Enter a valid email address");
+    if (!/^(\+234|0)[7-9][0-1]\d{8}$/.test(cleanPhone)) bad("phone", "Enter a valid Nigerian phone number, e.g. 08012345678");
+    if (!password || String(password).length < 8) bad("password", "Password must be at least 8 characters");
+    if (!["bike", "car", "van", "truck"].includes(vehicleType)) bad("vehicleType", "Choose bike, car, van or truck");
+    if (cleanPlate.length < 5) bad("plateNumber", "Enter a valid plate number");
+    if (cleanColor.length < 2) bad("vehicleColor", "Choose your vehicle's colour");
+    if (fieldErrors.length) {
       session.endSession();
-      return res.status(400).json({ success: false, message: errors[0], errors });
+      return res.status(400).json({
+        success: false,
+        code: "VALIDATION_FAILED",
+        field: fieldErrors[0].field,
+        message: fieldErrors[0].message,
+        errors: fieldErrors.map((e) => e.message),
+        fieldErrors
+      });
     }
 
     // Optional code from the rider who referred them.
@@ -579,22 +595,28 @@ export const signUpIndividualDriver = async (req, res) => {
       referredBy = await findReferrer(referralCode);
       if (!referredBy) {
         session.endSession();
-        return res.status(400).json({ success: false, message: "That referral code isn't valid. Check it, or sign up without one.", code: "INVALID_REFERRAL_CODE" });
+        return res.status(400).json({ success: false, message: "That referral code isn't valid. Check it, or sign up without one.", code: "INVALID_REFERRAL_CODE", field: "referralCode" });
       }
     }
 
-    const cleanEmail = String(email).toLowerCase().trim();
-    const cleanPhone = String(phone).trim();
-    const cleanPlate = String(plateNumber).toUpperCase().trim();
+    // "0803..." and "+234803..." are the same number.
+    const phoneForms = cleanPhone.startsWith("+234")
+      ? [cleanPhone, `0${cleanPhone.slice(4)}`]
+      : [cleanPhone, `+234${cleanPhone.slice(1)}`];
 
     let newUser;
     let emailCode;
     await session.withTransaction(async () => {
-      if (await User.exists({ $or: [{ email: cleanEmail }, { phone: cleanPhone }] }).session(session)) {
-        throw Object.assign(new Error("A user with this email or phone already exists"), { statusCode: 409 });
+      const conflict = (code, field, message) => Object.assign(new Error(message), { statusCode: 409, code, field });
+      if (await User.exists({ email: cleanEmail }).session(session)) {
+        throw conflict("EMAIL_IN_USE", "email", "An account with this email already exists. Sign in instead, or use another email.");
       }
-      if (await Driver.exists({ plateNumber: cleanPlate }).session(session)) {
-        throw Object.assign(new Error("A vehicle with this plate number is already registered"), { statusCode: 409 });
+      if (await User.exists({ phone: { $in: phoneForms } }).session(session)) {
+        throw conflict("PHONE_IN_USE", "phone", "This phone number is already used by another account.");
+      }
+      // Older records may store the plate with spaces or dashes.
+      if (await plateInUse(cleanPlate, null)) {
+        throw conflict("PLATE_IN_USE", "plateNumber", "A vehicle with this plate number is already registered.");
       }
 
       emailCode = generateVerificationCode();
@@ -603,7 +625,7 @@ export const signUpIndividualDriver = async (req, res) => {
       [newUser] = await User.create(
         [
           {
-            name: String(name).trim(),
+            name: cleanName,
             email: cleanEmail,
             password: hashedPassword,
             phone: cleanPhone,
@@ -625,7 +647,7 @@ export const signUpIndividualDriver = async (req, res) => {
             companyId: null,
             onboardingType: "individual",
             vehicleType,
-            vehicleColor,
+            vehicleColor: cleanColor,
             plateNumber: cleanPlate,
             approvalStatus: "pending",
             isVerified: false,
@@ -669,8 +691,24 @@ export const signUpIndividualDriver = async (req, res) => {
     });
   } catch (error) {
     session.endSession();
-    if (error.statusCode) return res.status(error.statusCode).json({ success: false, message: error.message });
-    if (error.code === 11000) return res.status(409).json({ success: false, message: "Account or plate number already exists" });
+    if (error.statusCode) {
+      return res.status(error.statusCode).json({ success: false, message: error.message, code: error.code, field: error.field });
+    }
+    if (error.code === 11000) {
+      // Lost a race with another sign-up; say which value collided.
+      const key = Object.keys(error.keyPattern || error.keyValue || {})[0] || "";
+      const map = {
+        email: ["EMAIL_IN_USE", "email", "An account with this email already exists."],
+        phone: ["PHONE_IN_USE", "phone", "This phone number is already used by another account."],
+        plateNumber: ["PLATE_IN_USE", "plateNumber", "A vehicle with this plate number is already registered."]
+      };
+      const [code, field, message] = map[key] || ["ACCOUNT_EXISTS", undefined, "Account or plate number already exists"];
+      return res.status(409).json({ success: false, code, field, message });
+    }
+    if (error.name === "ValidationError") {
+      const first = Object.values(error.errors || {})[0];
+      return res.status(400).json({ success: false, code: "VALIDATION_FAILED", field: first?.path, message: first?.message || "Check your details" });
+    }
     console.error(" Individual driver signup error:", error);
     return res.status(500).json({
       success: false,

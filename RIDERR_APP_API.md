@@ -161,11 +161,12 @@ Call this after login and whenever the rider opens the app. It tells you which o
 
 ## 3. Identity verification (KYC)
 
-Individual riders pass four checks before they can work:
+Individual riders pass these checks before they can work (by default: NIN, vehicle, bank account, admin approval):
 1. **NIN:** it must exist with NIMC, and the name on it must match the account name.
-2. **Selfie:** a live selfie, matched against the NIN photo.
-3. **Vehicle:** a vehicle photo (plate visible) and the registration papers: `POST /kyc/vehicle` ([DRIVER_API.md §5.3](DRIVER_API.md#53-vehicle)). The plate number can be checked on the national register first with `POST /kyc/vehicle/plate` ([Checking the plate number](DRIVER_API.md#checking-the-plate-number)).
-4. **Admin approval:** a Riderr admin approves the application.
+2. **Selfie:** **off by default.** Only asked for when `KYC_REQUIRE_SELFIE=true`; otherwise `checks.face.status` is `"not_required"` and `nextStep` never says `submit_selfie`.
+3. **Vehicle:** the plate number and a vehicle photo (plate visible). Registration papers are only asked for if `KYC_VEHICLE_DOCS` includes `vehicle_registration` (`checks.vehicle.required` lists what is needed): `POST /kyc/vehicle` ([DRIVER_API.md §5.3](DRIVER_API.md#53-vehicle)). The plate number can be checked on the national register first with `POST /kyc/vehicle/plate` ([Checking the plate number](DRIVER_API.md#checking-the-plate-number)).
+4. **Bank account:** asked for before the review wait (`nextStep: "add_bank_account"`), so the rider finishes in one sitting.
+5. **Admin approval:** a Riderr admin approves the application.
 
 **Guarantors are switched off for now.** Section 3.3 only applies if Riderr turns them back on.
 
