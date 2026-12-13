@@ -464,7 +464,10 @@ export const createTransferRecipient = async ({ accountName, accountNumber, bank
 // new connection from one of its shared addresses, so when Flutterwave refuses
 // purely because of the IP (nothing is created, no money moves) we try again on
 // a fresh connection, which may leave from a whitelisted address.
-const IP_REFUSAL = /whitelist/i;
+// With whitelisting on, Flutterwave answers a non-whitelisted IP with the vague
+// "This request cannot be processed. Please contact your account administrator".
+// Both are 400 refusals before any transfer is created, so a retry is safe.
+const IP_REFUSAL = /whitelist|contact your account administrator/i;
 const transferIpAttempts = () => Math.max(1, Math.min(20, Number(process.env.FLW_IP_RETRY_ATTEMPTS || 8)));
 
 export const initiateTransfer = async (transferData) => {
@@ -486,6 +489,13 @@ export const initiateTransfer = async (transferData) => {
     // "Insufficient balance", "IP not whitelisted"). Admins can also run
     // GET /api/admin/payouts/setup-check to test the payout setup.
     console.error(` Flutterwave REFUSED transfer ref=${transferData.reference}: ${last.httpStatus ? `HTTP ${last.httpStatus} ` : ""}${last.message}`);
+    if (IP_REFUSAL.test(String(last.message || ""))) {
+      const ips = viaProxy ? [await outboundIp(axios)] : await sampleOutboundIps(axios, 4);
+      const found = ips.filter((x) => typeof x === "string");
+      console.error(found.length
+        ? ` Server's outgoing IP right now: ${found.join(", ")}. Add it to Flutterwave > Settings > IP Whitelisting (IPv4).`
+        : ` Couldn't look up the server's outgoing IP: ${ips[0]?.error || "unknown error"}`);
+    }
   }
   return last;
 };

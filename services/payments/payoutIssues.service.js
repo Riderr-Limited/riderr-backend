@@ -32,7 +32,7 @@ const ISSUES = [
     test: /not (enabled|activated|allowed) .*transfer|transfers? (are |is )?(not|disabled)|payouts? (are |is )?(not|disabled)|feature is not enabled|compliance|kyc.*(pending|incomplete)|account (is )?(not )?approved|cannot be processed.*account administrator|contact your account administrator/i,
     retry: true,
     rider: "Riderr is fixing a payment setting. Your money will be sent automatically.",
-    admin: "Flutterwave says transfers aren't enabled on Riderr's account (often pending compliance/KYC, or “This request cannot be processed. Please contact your account administrator”). Contact Flutterwave support to enable payouts/transfers on the live account; failed payouts will be retried automatically.",
+    admin: "Flutterwave refused the transfer at account level. “This request cannot be processed. Please contact your account administrator” usually means the server's IP isn't on Flutterwave's IP whitelist (the Render logs print the IP to add, and GET /api/admin/payouts/setup-check lists Render's current IPs); otherwise transfers aren't enabled (compliance/KYC). If the IPs are whitelisted, contact Flutterwave support to enable payouts/transfers on the live account; failed payouts will be retried automatically.",
   },
   {
     code: "PAYOUT_KEY_REJECTED",
