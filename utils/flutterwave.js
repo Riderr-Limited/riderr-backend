@@ -1,6 +1,7 @@
 import axios from "axios";
 import crypto from "crypto";
 import { createCipheriv } from "crypto";
+import { fixedIpAxiosOptions, outboundIp, proxyUrl } from "./fixedIpProxy.js";
 
 /**
  * Flutterwave 3DES-24 encryption required for inline card charges
@@ -480,6 +481,8 @@ export const initiateTransfer = async (transferData) => {
           "Content-Type": "application/json",
         },
         timeout: 30000,
+        // Flutterwave only accepts transfers from whitelisted IPs
+        ...fixedIpAxiosOptions(),
       }
     );
 
@@ -522,13 +525,22 @@ export const initiateTransfer = async (transferData) => {
 export const checkPayoutSetup = async () => {
   const key = process.env.FLW_SECRET_KEY || "";
   const keyType = !key ? "missing" : key.startsWith("FLWSECK_TEST") ? "test" : key.startsWith("FLWSECK-") ? "live" : "unrecognised";
-  const out = { keyType, keyAccepted: false, ngnBalance: null, flutterwaveMessage: null };
+  const out = {
+    keyType,
+    keyAccepted: false,
+    ngnBalance: null,
+    flutterwaveMessage: null,
+    // The IP Flutterwave sees for transfers: this is what must be on the IP whitelist
+    fixedIpProxy: !!proxyUrl(),
+    transferIp: await outboundIp(axios),
+  };
   if (!key) return { ...out, flutterwaveMessage: "FLW_SECRET_KEY is not set on the server" };
   if (key !== key.trim() || /\s|["']/.test(key)) out.keyWarning = "FLW_SECRET_KEY has spaces or quotes in it; remove them";
   try {
     const r = await axios.get("https://api.flutterwave.com/v3/balances/NGN", {
       headers: { Authorization: `Bearer ${key}` },
       timeout: 20000,
+      ...fixedIpAxiosOptions(),
     });
     const d = r.data?.data || {};
     return {

@@ -25,7 +25,7 @@ const ISSUES = [
     test: /ip (address )?(is )?not whitelisted|whitelist/i,
     retry: true,
     rider: "Riderr is fixing a payment setting. Your money will be sent automatically.",
-    admin: "Flutterwave refused transfers because the server's IP isn't whitelisted. Add Render's outbound IP addresses in Flutterwave → Settings → Whitelisted IP addresses (or turn IP whitelisting off).",
+    admin: "Flutterwave refused transfers because the server's IP isn't whitelisted. Render's IP changes, so route transfers through a static-IP proxy: set FLW_PROXY_URL on Render (e.g. a QuotaGuard Static or Fixie URL) and whitelist the proxy's IP(s) in Flutterwave → Settings → IP Whitelisting. GET /api/admin/payouts/setup-check shows the IP to whitelist.",
   },
   {
     code: "PAYOUT_NOT_ENABLED",
