@@ -6,6 +6,8 @@ The developer portal is where online shops sign up, get their API keys, set up p
 
 To try the backend flow end to end before the portal exists, see [TESTING.md](TESTING.md).
 
+**Demo login.** Ask a backend developer for the demo merchant's login, so you can see every screen without signing up. They create it with `npm run seed-demo-merchant`, which prints the email, the password and a test API key. The account has a verified email and one pickup location, and works in test mode only. With `-- --approve` it's approved for live mode too; use that only on a staging database, because live deliveries go to real riders.
+
 Merchants' own developers integrate with the **Merchant API**, documented separately in [MERCHANT_API.md](MERCHANT_API.md). Link to it from the portal ("Docs"). Admin screens for approving merchants are in [ADMIN_API.md §15](ADMIN_API.md#15-merchants).
 
 ## Conventions
