@@ -284,10 +284,11 @@ export const validateResetPassword = [
 
 // Change password validation
 export const validateChangePassword = [
+  // Optional: accounts created with Google/Apple set their first password
+  // without one. The controller requires it whenever a password exists.
   body("currentPassword")
-    .trim()
-    .notEmpty()
-    .withMessage("Current password is required"),
+    .optional({ values: "falsy" })
+    .trim(),
   
   body("newPassword")
     .trim()

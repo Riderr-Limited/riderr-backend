@@ -91,6 +91,29 @@ Part 4: [Server settings](#part-4-server-settings)
 | `POST /auth/forgot-password`, `POST /auth/reset-password` | | As before |
 | `PUT /notifications/push-token` | `{ "token": "ExponentPushToken[...]", "platform": "android" \| "ios" }` | Call after login. Pushes are sent through **Expo**, so register the Expo push token (`getExpoPushTokenAsync`), not a raw FCM/APNs token |
 
+### Continue with Google / Apple
+
+| Endpoint | Body | Notes |
+|---|---|---|
+| `POST /auth/google` | `{ "idToken": "...", "platform": "ios" \| "android" }` | ID token from the native Google SDK |
+| `POST /auth/apple` | `{ "identityToken": "...", "rawNonce": "...", "authorizationCode": "...", "fullName": { "givenName", "familyName" }, "platform": "ios" }` | `rawNonce` is the unhashed value whose SHA-256 was given to Apple. Apple sends the name only the first time, so pass it whenever you have it |
+| `POST /auth/complete-profile` (logged in) | `{ "phone": "080...", "name": "..." }` | Adds the phone a Google/Apple sign-up lacks. `409 PHONE_IN_USE` if another account has it (either `0...` or `+234...` form) |
+
+Both return the same shape as `/auth/login`, plus `isNewUser`, `linked` and `needsProfile`. What happens:
+
+1. An account already linked to this Google/Apple identity signs in, even if its email changed.
+2. Otherwise an account with the **same email** gets linked (`linked: true`), as long as the provider verified the email. If that account had never verified its email, its password is removed and all its sessions end, because someone else may have registered that address.
+3. Otherwise a new **customer** account is created: email-verified, `hasPassword: false`, no phone. When `needsProfile` is true, send the user to complete-profile before anything else.
+
+Errors (all carry a `code`): `SOCIAL_TOKEN_INVALID` / `SOCIAL_TOKEN_EXPIRED` (401), `SOCIAL_EMAIL_MISSING` (400), `ACCOUNT_DEACTIVATED` / `ACCOUNT_DELETED` / `ACCOUNT_LOCKED` / `ROLE_NOT_ALLOWED` (403, admins and company admins can't use social sign-in), `EMAIL_NOT_VERIFIED_BY_PROVIDER` / `PROVIDER_ACCOUNT_MISMATCH` (409), `PROVIDER_NOT_CONFIGURED` (503), `RATE_LIMITED` (429; limit is 30 per IP per 15 minutes).
+
+Accounts without a password (`user.hasPassword === false`):
+- `POST /auth/login` returns `400 PASSWORD_NOT_SET` and says which provider to use.
+- `POST /auth/change-password` (or `PUT /users/change-password`) sets a first password with just `{ newPassword }`. Forgot password works as well.
+- `DELETE /users/account` takes `{ "confirm": "DELETE" }` in place of the password. When an account is deleted, its Apple grant is revoked.
+
+Server env: `GOOGLE_CLIENT_IDS` (comma-separated; must include the **Web** client ID the app passes as `webClientId`, plus the iOS one), `APPLE_CLIENT_IDS` (default `com.usman260.rider`), and optionally `APPLE_TEAM_ID`, `APPLE_KEY_ID`, `APPLE_PRIVATE_KEY` (the Sign in with Apple `.p8` key, newlines may be written as `\n`). The Apple key is what makes revoke-on-delete work. On first start, the server switches the `phone_1` index to a partial unique index by itself.
+
 ---
 
 ## 2. Onboarding checklist

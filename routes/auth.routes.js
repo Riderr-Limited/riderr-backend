@@ -18,6 +18,8 @@ import {
   checkVerificationStatus
 } from "../controllers/auth.controller.js";
 import { protect, authorize } from "../middlewares/auth.middleware.js";
+import rateLimit, { ipKeyGenerator } from "express-rate-limit";
+import { googleAuth, appleAuth, completeProfile } from "../controllers/socialAuth.controller.js";
 import {
   validateSignup,
   validateLogin,
@@ -241,6 +243,90 @@ router.post("/refresh", validateRefreshToken, refreshToken);
 router.get("/test", testEndpoint);
 router.get("/check-verification", checkVerificationStatus);
 
+// Verifying a provider token is cheap but each call can create an account.
+const socialLimiter = rateLimit({
+  windowMs: 15 * 60 * 1000,
+  limit: 30,
+  standardHeaders: true,
+  legacyHeaders: false,
+  keyGenerator: (req) => `ip:${ipKeyGenerator(req.ip || "")}`,
+  message: { success: false, code: "RATE_LIMITED", message: "Too many sign-in attempts. Please wait a few minutes and try again." },
+});
+
+/**
+ * @swagger
+ * /auth/google:
+ *   post:
+ *     tags: [Auth]
+ *     summary: Continue with Google (sign in, link by email, or sign up)
+ *     description: |
+ *       Verifies a Google ID token (audience must be one of GOOGLE_CLIENT_IDS).
+ *       Signs in the account linked to this Google identity; otherwise links
+ *       the account with the same (Google-verified) email; otherwise creates
+ *       a customer account. New accounts have no phone yet: when
+ *       `data.needsProfile` is true, call POST /auth/complete-profile.
+ *     security: []
+ *     requestBody:
+ *       required: true
+ *       content:
+ *         application/json:
+ *           schema:
+ *             type: object
+ *             required: [idToken]
+ *             properties:
+ *               idToken: { type: string }
+ *               platform: { type: string, enum: [ios, android, web] }
+ *     responses:
+ *       200: { description: Signed in (data.linked true if the Google identity was just linked) }
+ *       201: { description: Account created }
+ *       401: { description: "Token invalid or expired (code SOCIAL_TOKEN_INVALID / SOCIAL_TOKEN_EXPIRED)" }
+ *       403: { description: "ACCOUNT_DEACTIVATED, ACCOUNT_DELETED, ACCOUNT_LOCKED or ROLE_NOT_ALLOWED" }
+ *       409: { description: "EMAIL_NOT_VERIFIED_BY_PROVIDER or PROVIDER_ACCOUNT_MISMATCH" }
+ *       503: { description: "PROVIDER_NOT_CONFIGURED" }
+ */
+router.post("/google", socialLimiter, googleAuth);
+
+/**
+ * @swagger
+ * /auth/apple:
+ *   post:
+ *     tags: [Auth]
+ *     summary: Continue with Apple (sign in, link by email, or sign up)
+ *     description: |
+ *       Verifies an Apple identity token (audience must be one of
+ *       APPLE_CLIENT_IDS, default the iOS bundle id). `rawNonce` is the
+ *       unhashed nonce whose SHA-256 the app passed to Apple. Apple sends the
+ *       name only on first authorization, so pass `fullName` when present.
+ *       `authorizationCode` lets the server revoke the Apple grant on
+ *       account deletion (needs APPLE_TEAM_ID / APPLE_KEY_ID / APPLE_PRIVATE_KEY).
+ *     security: []
+ *     requestBody:
+ *       required: true
+ *       content:
+ *         application/json:
+ *           schema:
+ *             type: object
+ *             required: [identityToken, rawNonce]
+ *             properties:
+ *               identityToken: { type: string }
+ *               rawNonce: { type: string }
+ *               authorizationCode: { type: string }
+ *               fullName:
+ *                 type: object
+ *                 properties:
+ *                   givenName: { type: string }
+ *                   familyName: { type: string }
+ *               platform: { type: string, enum: [ios, android, web] }
+ *     responses:
+ *       200: { description: Signed in }
+ *       201: { description: Account created }
+ *       400: { description: "SOCIAL_EMAIL_MISSING" }
+ *       401: { description: "SOCIAL_TOKEN_INVALID / SOCIAL_TOKEN_EXPIRED" }
+ *       403: { description: "ACCOUNT_DEACTIVATED, ACCOUNT_DELETED, ACCOUNT_LOCKED or ROLE_NOT_ALLOWED" }
+ *       409: { description: "PROVIDER_ACCOUNT_MISMATCH" }
+ */
+router.post("/apple", socialLimiter, appleAuth);
+
 // ==================== PROTECTED ROUTES ====================
 router.use(protect);
 
@@ -257,6 +343,29 @@ router.use(protect);
  *         description: Unauthorized
  */
 router.get("/me", getMe);
+
+/**
+ * @swagger
+ * /auth/complete-profile:
+ *   post:
+ *     tags: [Auth]
+ *     summary: Add the phone (and optionally fix the name) after Google/Apple sign-up
+ *     requestBody:
+ *       required: true
+ *       content:
+ *         application/json:
+ *           schema:
+ *             type: object
+ *             required: [phone]
+ *             properties:
+ *               phone: { type: string, example: "08012345678" }
+ *               name: { type: string }
+ *     responses:
+ *       200: { description: Saved; returns data.user }
+ *       400: { description: "INVALID_PHONE, INVALID_NAME or PHONE_REQUIRED" }
+ *       409: { description: "PHONE_IN_USE" }
+ */
+router.post("/complete-profile", completeProfile);
 
 /**
  * @swagger
