@@ -461,14 +461,7 @@ export const createTransferRecipient = async ({ accountName, accountNumber, bank
 export const initiateTransfer = async (transferData) => {
   try {
     // Always use V3 secret key  V4 OAuth tokens don't support payouts
-    console.log(" Transfer payload:", JSON.stringify({
-      account_bank: transferData.accountBank,
-      account_number: transferData.accountNumber,
-      amount: transferData.amount,
-      currency: "NGN",
-      reference: transferData.reference,
-      beneficiary_name: transferData.beneficiaryName,
-    }, null, 2));
+    console.log(` Transfer: ${transferData.amount} NGN to bank ${transferData.accountBank} ****${String(transferData.accountNumber || "").slice(-4)} ref=${transferData.reference}`);
     const response = await axios.post(
       "https://api.flutterwave.com/v3/transfers",
       {
@@ -503,17 +496,49 @@ export const initiateTransfer = async (transferData) => {
       };
     }
 
+    console.error(` Flutterwave REFUSED transfer ref=${transferData.reference}: ${response.data.message || "Transfer failed"}`);
     return {
       success: false,
       message: response.data.message || "Transfer failed",
       error: response.data,
     };
   } catch (error) {
+    // Show Flutterwave's real reason in the Render logs (e.g. "Invalid authorization key",
+    // "Insufficient balance", "IP not whitelisted"). Admins can also run
+    // GET /api/admin/payouts/setup-check to test the payout setup.
+    console.error(` Flutterwave REFUSED transfer ref=${transferData.reference}: HTTP ${error.response?.status || "-"} ${error.response?.data?.message || error.message}`);
     return {
       success: false,
       message: error.response?.data?.message || error.message,
       error: error.response?.data || error.message,
     };
+  }
+};
+
+/**
+ * Can Riderr send payouts? Asks Flutterwave for the NGN balance with the
+ * secret key used for transfers. Read-only: no money moves.
+ */
+export const checkPayoutSetup = async () => {
+  const key = process.env.FLW_SECRET_KEY || "";
+  const keyType = !key ? "missing" : key.startsWith("FLWSECK_TEST") ? "test" : key.startsWith("FLWSECK-") ? "live" : "unrecognised";
+  const out = { keyType, keyAccepted: false, ngnBalance: null, flutterwaveMessage: null };
+  if (!key) return { ...out, flutterwaveMessage: "FLW_SECRET_KEY is not set on the server" };
+  if (key !== key.trim() || /\s|["']/.test(key)) out.keyWarning = "FLW_SECRET_KEY has spaces or quotes in it; remove them";
+  try {
+    const r = await axios.get("https://api.flutterwave.com/v3/balances/NGN", {
+      headers: { Authorization: `Bearer ${key}` },
+      timeout: 20000,
+    });
+    const d = r.data?.data || {};
+    return {
+      ...out,
+      keyAccepted: true,
+      ngnBalance: { available: Number(d.available_balance ?? 0), ledger: Number(d.ledger_balance ?? 0) },
+      flutterwaveMessage: r.data?.message || null,
+    };
+  } catch (error) {
+    return { ...out, httpStatus: error.response?.status || null, flutterwaveMessage: error.response?.data?.message || error.message };
   }
 };
 

@@ -646,6 +646,29 @@ In-app job earnings are fare minus commission. They're earned when a ride comple
 | `PAYOUT_KEY_REJECTED` | Check `FLW_SECRET_KEY` on Render |
 | `PAYOUT_BANK_DETAILS` | The rider's bank refused it; the rider fixes their account |
 
+**Withdrawals failing? `GET /admin/payouts/setup-check`** tells you why. It tests the Flutterwave secret key the server is using (a read-only balance lookup; no money moves):
+
+```json
+{ "success": true, "data": {
+    "ok": false,
+    "problems": ["Flutterwave rejected FLW_SECRET_KEY. Copy the live Secret key again from Flutterwave > Settings > API keys and paste it into Render (no spaces or quotes), then redeploy. If IP whitelisting is on, also add Render's outbound IPs."],
+    "notes": [],
+    "flutterwave": { "keyType": "live", "keyAccepted": false, "ngnBalance": null, "httpStatus": 401, "flutterwaveMessage": "Invalid authorization key" },
+    "ridersWaitingToWithdraw": { "total": 5100, "jobs": 3 },
+    "recentFailedWithdrawals": [ { "id": "...", "kind": "earnings", "amount": 1700, "status": "failed", "failureCode": "PAYOUT_KEY_REJECTED", "flutterwaveSaid": "Invalid authorization key", "at": "..." } ] } }
+```
+
+| Field | What it tells you |
+|---|---|
+| `ok` | `true` when the key works and the NGN balance can cover at least ₦100. `false` shows a red banner |
+| `problems` | Each one is a sentence saying what to fix |
+| `notes` | Warnings, e.g. the balance is lower than what riders are waiting to withdraw |
+| `flutterwave.keyType` | `live`, `test` (wrong for production) or `missing` |
+| `flutterwave.ngnBalance` | `{ available, ledger }`. Withdrawals are paid from `available` |
+| `recentFailedWithdrawals[].flutterwaveSaid` | Flutterwave's own words for the last 5 failures |
+
+Failed transfers are also logged in Render as `Flutterwave REFUSED transfer ref=...: <reason>`.
+
 **`status: "unsure"`:** the transfer request timed out, so it may or may not have gone. The jobs are held until you check. The same applies to a withdrawal stuck in `processing` for over 10 minutes (the server stopped in the middle of it):
 
 **`POST /admin/rider-withdrawals/:id/resolve`**

@@ -7,7 +7,8 @@ import Driver from "../models/riders.models.js";
 import { completeManualRefund } from "../services/payments/refund.service.js";
 import { getCommissionSummary, settleCommissionManually } from "../services/payments/commission.service.js";
 import { payoutPayment } from "../services/payments/payout.service.js";
-import { createDedicatedVirtualAccount } from "../utils/flutterwave.js";
+import { createDedicatedVirtualAccount, checkPayoutSetup } from "../utils/flutterwave.js";
+import { RiderWithdrawal } from "../models/riderPrograms.model.js";
 import { classifyPayoutError } from "../services/payments/payoutIssues.service.js";
 
 const page = (q) => {
@@ -390,5 +391,68 @@ export const retryPayout = async (req, res) => {
   } catch (error) {
     console.error("Retry payout error:", error);
     res.status(500).json({ success: false, message: "Server error" });
+  }
+};
+
+/**
+ * GET /api/admin/payouts/setup-check
+ * Why are payouts / withdrawals failing? Tests the Flutterwave secret key the
+ * server is using (read-only balance lookup, no money moves), shows the NGN
+ * payout balance, what riders are waiting to withdraw, and the latest failed
+ * withdrawals with Flutterwave's own reason.
+ */
+export const payoutSetupCheck = async (req, res) => {
+  try {
+    const [setup, waiting, failed] = await Promise.all([
+      checkPayoutSetup(),
+      Payment.aggregate([
+        { $match: { status: "successful", "metadata.payoutStatus": "available" } },
+        { $group: { _id: null, total: { $sum: "$companyAmount" }, jobs: { $sum: 1 } } },
+      ]),
+      RiderWithdrawal.find({ status: { $in: ["failed", "unsure"] } })
+        .sort({ createdAt: -1 })
+        .limit(5)
+        .select("amount amountSent status failureCode error createdAt kind")
+        .lean(),
+    ]);
+
+    const waitingTotal = Math.round(waiting[0]?.total || 0);
+    const problems = [];
+    if (setup.keyType === "missing") problems.push("FLW_SECRET_KEY isn't set on Render.");
+    else if (setup.keyType === "test") problems.push("FLW_SECRET_KEY on Render is a TEST key (FLWSECK_TEST...). Use the live secret key.");
+    if (setup.keyWarning) problems.push(setup.keyWarning);
+    if (setup.keyType !== "missing" && !setup.keyAccepted) {
+      const m = String(setup.flutterwaveMessage || "");
+      if (/whitelist|ip/i.test(m)) problems.push("Flutterwave blocks this server's IP. Add Render's outbound IPs in Flutterwave > Settings > Whitelisted IP addresses, or turn IP whitelisting off.");
+      else if (/invalid|authori|key/i.test(m)) problems.push("Flutterwave rejected FLW_SECRET_KEY. Copy the live Secret key again from Flutterwave > Settings > API keys and paste it into Render (no spaces or quotes), then redeploy. If IP whitelisting is on, also add Render's outbound IPs.");
+      else problems.push(`Flutterwave couldn't be reached with this key: ${m}`);
+    }
+    const notes = [];
+    if (setup.keyAccepted && setup.ngnBalance) {
+      const avail = setup.ngnBalance.available;
+      if (avail < 100) {
+        problems.push(`The NGN payout balance is ${avail}, so withdrawals can't be sent. Fund it in Flutterwave > Balances (customer payments settle to your bank, not this balance, unless you change the settlement setting).`);
+      } else if (avail < waitingTotal) {
+        notes.push(`Riders have ${waitingTotal} waiting to withdraw but the payout balance is ${avail}. Top it up so every withdrawal can go through.`);
+      }
+    }
+    if (setup.keyAccepted && !problems.length && failed[0]?.failureCode === "PAYOUT_NOT_ENABLED") {
+      problems.push("Flutterwave says transfers aren't enabled on the account. Ask Flutterwave support to enable payouts.");
+    }
+
+    res.json({
+      success: true,
+      data: {
+        ok: problems.length === 0,
+        problems,
+        notes,
+        flutterwave: setup,
+        ridersWaitingToWithdraw: { total: waitingTotal, jobs: waiting[0]?.jobs || 0 },
+        recentFailedWithdrawals: failed.map((w) => ({ id: w._id, kind: w.kind, amount: w.amount, status: w.status, failureCode: w.failureCode, flutterwaveSaid: w.error, at: w.createdAt })),
+      },
+    });
+  } catch (error) {
+    console.error("Payout setup check error:", error);
+    res.status(500).json({ success: false, message: "Could not run the payout check" });
   }
 };
