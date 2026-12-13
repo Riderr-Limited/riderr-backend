@@ -29,10 +29,10 @@ const ISSUES = [
   },
   {
     code: "PAYOUT_NOT_ENABLED",
-    test: /not (enabled|activated|allowed) .*transfer|transfers? (are |is )?(not|disabled)|payouts? (are |is )?(not|disabled)|feature is not enabled|compliance|kyc.*(pending|incomplete)|account (is )?(not )?approved/i,
+    test: /not (enabled|activated|allowed) .*transfer|transfers? (are |is )?(not|disabled)|payouts? (are |is )?(not|disabled)|feature is not enabled|compliance|kyc.*(pending|incomplete)|account (is )?(not )?approved|cannot be processed.*account administrator|contact your account administrator/i,
     retry: true,
     rider: "Riderr is fixing a payment setting. Your money will be sent automatically.",
-    admin: "Flutterwave says transfers aren't enabled on Riderr's account (often pending compliance/KYC). Contact Flutterwave support to enable payouts; failed payouts will be retried automatically.",
+    admin: "Flutterwave says transfers aren't enabled on Riderr's account (often pending compliance/KYC, or “This request cannot be processed. Please contact your account administrator”). Contact Flutterwave support to enable payouts/transfers on the live account; failed payouts will be retried automatically.",
   },
   {
     code: "PAYOUT_KEY_REJECTED",
