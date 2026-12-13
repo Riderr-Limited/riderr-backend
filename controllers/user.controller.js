@@ -6,6 +6,7 @@ import Notification from "../models/notification.model.js";
 import bcrypt from "bcryptjs";
 import mongoose from "mongoose";
 import { validationResult } from "express-validator";
+import { revokeAppleToken } from "../services/socialAuth.service.js";
 
 /**
  * -------------------------------
@@ -244,48 +245,53 @@ export const changePassword = async (req, res) => {
     const userId = req.user._id;
     const { currentPassword, newPassword } = req.body;
 
-    // Validate input
-    if (!currentPassword || !newPassword) {
+    if (!newPassword || newPassword.length < 6) {
       return res.status(400).json({
         success: false,
-        message: "Current and new passwords are required"
-      });
-    }
-
-    if (currentPassword === newPassword) {
-      return res.status(400).json({
-        success: false,
-        message: "New password must be different from current password"
-      });
-    }
-
-    if (newPassword.length < 6) {
-      return res.status(400).json({
-        success: false,
-        message: "Password must be at least 6 characters"
+        message: !newPassword ? "New password is required" : "Password must be at least 6 characters"
       });
     }
 
     // Get user with password
     const user = await User.findById(userId).select("+password");
 
-    // Verify current password
-    const isMatch = await bcrypt.compare(currentPassword, user.password);
-    if (!isMatch) {
-      return res.status(401).json({
-        success: false,
-        message: "Current password is incorrect"
-      });
+    // Google/Apple accounts without a password set their first one here:
+    // they're signed in and have no current password to confirm.
+    const settingFirstPassword = !user.password;
+
+    if (!settingFirstPassword) {
+      if (!currentPassword) {
+        return res.status(400).json({
+          success: false,
+          message: "Current and new passwords are required"
+        });
+      }
+      if (currentPassword === newPassword) {
+        return res.status(400).json({
+          success: false,
+          message: "New password must be different from current password"
+        });
+      }
+      const isMatch = await bcrypt.compare(currentPassword, user.password);
+      if (!isMatch) {
+        return res.status(401).json({
+          success: false,
+          message: "Current password is incorrect"
+        });
+      }
     }
 
     // Hash and save new password
     user.password = await bcrypt.hash(newPassword, 10);
-    user.refreshToken = null; // Force re-login on all devices
-    await user.save();
+    user.hasPassword = true;
+    if (!settingFirstPassword) user.refreshToken = null; // Force re-login on all devices
+    await user.save({ validateModifiedOnly: true });
 
     res.status(200).json({
       success: true,
-      message: "Password changed successfully. Please log in again."
+      message: settingFirstPassword
+        ? "Password set. You can now also sign in with your email and password."
+        : "Password changed successfully. Please log in again."
     });
 
   } catch (error) {
@@ -396,6 +402,15 @@ export const reactivateAccount = async (req, res) => {
       return res.status(404).json({
         success: false,
         message: "Account not found"
+      });
+    }
+
+    // Google/Apple accounts have no password to prove ownership with here.
+    if (!user.password) {
+      return res.status(400).json({
+        success: false,
+        code: "PASSWORD_NOT_SET",
+        message: 'This account uses Google or Apple sign-in. Use "Forgot password" to create a password, then reactivate.'
       });
     }
 
@@ -1530,27 +1545,37 @@ export const deleteOwnAccount = async (req, res) => {
 
   try {
     const userId = req.user._id;
-    const { password } = req.body;
+    const { password, confirm } = req.body || {};
 
-    if (!password) {
-      await session.abortTransaction();
-      session.endSession();
-      return res.status(400).json({ success: false, message: "Password is required to delete account" });
-    }
-
-    const user = await User.findById(userId).select("+password").session(session);
+    const user = await User.findById(userId)
+      .select("+password +authProviders.apple.refreshToken")
+      .session(session);
     if (!user) {
       await session.abortTransaction();
       session.endSession();
       return res.status(404).json({ success: false, message: "User not found" });
     }
 
-    const isMatch = await bcrypt.compare(password, user.password);
-    if (!isMatch) {
+    if (user.password) {
+      if (!password) {
+        await session.abortTransaction();
+        session.endSession();
+        return res.status(400).json({ success: false, message: "Password is required to delete account" });
+      }
+      const isMatch = await bcrypt.compare(password, user.password);
+      if (!isMatch) {
+        await session.abortTransaction();
+        session.endSession();
+        return res.status(401).json({ success: false, message: "Incorrect password" });
+      }
+    } else if (confirm !== "DELETE") {
+      // Google/Apple accounts have no password to re-enter; require an
+      // explicit typed confirmation instead.
       await session.abortTransaction();
       session.endSession();
-      return res.status(401).json({ success: false, message: "Incorrect password" });
+      return res.status(400).json({ success: false, code: "CONFIRMATION_REQUIRED", message: 'Type DELETE to confirm' });
     }
+    const appleRefreshToken = user.authProviders?.apple?.refreshToken;
 
     if (user.role === "driver") {
       const driver = await Driver.findOne({ userId }).session(session);
@@ -1571,6 +1596,10 @@ export const deleteOwnAccount = async (req, res) => {
 
     await session.commitTransaction();
     session.endSession();
+
+    // Sign in with Apple: revoke the grant so the app disappears from the
+    // user's Apple ID (App Store guideline 5.1.1(v)). Best effort.
+    if (appleRefreshToken) revokeAppleToken(appleRefreshToken);
 
     res.status(200).json({ success: true, message: "Account permanently deleted" });
 

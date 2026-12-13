@@ -2,6 +2,13 @@ import mongoose from "mongoose";
 import validator from "validator";
 import bcrypt from "bcrypt";
 
+// Phone and password are optional only for accounts that can sign in with
+// Google or Apple. In update-validator context `this` is a Query, so fall
+// back to "required" there.
+function requiredUnlessSocial() {
+  return typeof this?.hasSocialLogin === "function" ? !this.hasSocialLogin() : true;
+}
+
 const UserSchema = new mongoose.Schema(
   {
     role: {
@@ -30,10 +37,13 @@ const UserSchema = new mongoose.Schema(
       }
     },
 
+    // Required for password accounts. Accounts created through Google or
+    // Apple start without one and the app collects it before use (see
+    // POST /auth/complete-profile). Uniqueness is enforced by a partial index
+    // below so any number of those accounts can exist without a phone.
     phone: {
       type: String,
-      required: [true, "Phone number is required"],
-      unique: true,
+      required: [requiredUnlessSocial, "Phone number is required"],
       trim: true,
       validate: {
         validator: function(value) {
@@ -45,9 +55,35 @@ const UserSchema = new mongoose.Schema(
 
     password: {
       type: String,
-      required: [true, "Password is required"],
+      required: [requiredUnlessSocial, "Password is required"],
       minlength: [6, "Password must be at least 6 characters"],
       select: false
+    },
+
+    // False for accounts created through Google/Apple until the user sets a
+    // password (forgot-password or change-password). Lets the app hide
+    // password prompts the user can't answer, without selecting the hash.
+    hasPassword: {
+      type: Boolean,
+      default: true
+    },
+
+    // Linked "Continue with Google / Apple" identities. `sub` is the
+    // provider's stable user id; the email can change or be a relay address.
+    authProviders: {
+      google: {
+        sub: { type: String },
+        email: { type: String },
+        linkedAt: { type: Date }
+      },
+      apple: {
+        sub: { type: String },
+        email: { type: String },
+        linkedAt: { type: Date },
+        // Used to revoke the Apple grant when the account is deleted
+        // (App Store guideline 5.1.1(v)).
+        refreshToken: { type: String, select: false }
+      }
     },
 
     //  ADD BOTH FIELDS FOR COMPATIBILITY
@@ -242,6 +278,7 @@ const UserSchema = new mongoose.Schema(
         delete ret.refreshToken;
         delete ret.emailVerificationToken;
         delete ret.resetPasswordToken;
+        if (ret.authProviders?.apple) delete ret.authProviders.apple.refreshToken;
         return ret;
       }
     },
@@ -251,7 +288,21 @@ const UserSchema = new mongoose.Schema(
 
 // ========== INDEXES ==========
 UserSchema.index({ email: 1 }, { unique: true });
-UserSchema.index({ phone: 1 }, { unique: true });
+// Partial: only real phone numbers must be unique, so accounts created via
+// Google/Apple (no phone yet) don't collide. Existing databases are moved
+// from the old full index by utils/migrateUserIndexes.js at startup.
+UserSchema.index(
+  { phone: 1 },
+  { unique: true, partialFilterExpression: { phone: { $type: "string" } } }
+);
+UserSchema.index(
+  { "authProviders.google.sub": 1 },
+  { unique: true, partialFilterExpression: { "authProviders.google.sub": { $type: "string" } } }
+);
+UserSchema.index(
+  { "authProviders.apple.sub": 1 },
+  { unique: true, partialFilterExpression: { "authProviders.apple.sub": { $type: "string" } } }
+);
 UserSchema.index({ role: 1, isActive: 1, isDeleted: 1 });
 UserSchema.index({ isVerified: 1, isActive: 1 });
 UserSchema.index({ companyId: 1, role: 1 });
@@ -280,6 +331,8 @@ UserSchema.pre('save', async function(next) {
     if (this.phone) {
       this.phone = this.phone.trim().replace(/[\s\-\(\)]/g, '');
     }
+    // An empty string would count as a phone in the unique index.
+    if (this.phone === '' || this.phone === null) this.phone = undefined;
     
     //  Sync avatarUrl and profileImage for backward compatibility
     if (this.avatarUrl && !this.profileImage) {
@@ -317,6 +370,11 @@ UserSchema.pre('save', async function(next) {
 });
 
 // ========== INSTANCE METHODS ==========
+
+// True when the account can sign in with Google or Apple.
+UserSchema.methods.hasSocialLogin = function() {
+  return !!(this.authProviders?.google?.sub || this.authProviders?.apple?.sub);
+};
 
 // Compare password
 UserSchema.methods.comparePassword = async function(candidatePassword) {

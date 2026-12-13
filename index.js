@@ -18,6 +18,7 @@ import startDispatchWavesJob from "./jobs/dispatchWaves.js";
 import startRiderProgramsJob from "./jobs/riderPrograms.js";
 import startPayoutRetryJob from "./jobs/payoutRetry.js";
 import startPaymentReconcileJob from "./jobs/paymentReconcile.js";
+import { migrateUserIndexes } from "./utils/migrateUserIndexes.js";
 
 import path from "path";
 import { fileURLToPath } from "url";
