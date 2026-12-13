@@ -61,7 +61,7 @@ Everything below is done in the **Riderr developer portal**.
 
 ## 3. Basics: keys, requests and errors
 
-**Base URL:** `https://<riderr-api>/api/partner/v1`
+**Base URL:** `https://riderr-backend.onrender.com/api/partner/v1`
 
 **Authentication:** send your secret key on every request:
 

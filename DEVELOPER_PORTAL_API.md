@@ -12,7 +12,7 @@ Merchants' own developers integrate with the **Merchant API**, documented separa
 
 ## Conventions
 
-- **Base URL:** `https://<riderr-api>/api`. Portal endpoints are under `/merchant`; login uses the normal `/auth` endpoints.
+- **Base URL:** `https://riderr-backend.onrender.com/api`. Portal endpoints are under `/merchant`; login uses the normal `/auth` endpoints. Example: `https://riderr-backend.onrender.com/api/merchant/account`.
 - **Auth:** `Authorization: Bearer <accessToken>` of a user with `role: "merchant"`.
   - No or a bad token returns `401`.
   - A logged-in non-merchant gets `403`.
@@ -21,7 +21,7 @@ Merchants' own developers integrate with the **Merchant API**, documented separa
 - **Money:** in naira (NGN).
 - **Times:** ISO 8601, UTC.
 - **Mode:** most screens show either **test** or **live** data. Put a test/live switch in the header, and pass `?mode=test` or `?mode=live` (the default is `test`).
-- **CORS:** the backend must list the portal's address in `DEVELOPER_PORTAL_URL` (e.g. `https://developers.riderr.ng`), or the browser blocks requests.
+- **CORS:** the browser only allows the portal to call the API from an approved address. `http://localhost:3000`, `:3001` and `:5173` work for local development. For the deployed portal, set `DEVELOPER_PORTAL_URL` on Render to its exact address (e.g. `https://developers.riderr.ng`, no trailing slash) and redeploy.
 
 ## Screens
 
