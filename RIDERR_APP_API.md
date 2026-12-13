@@ -91,6 +91,29 @@ Part 4: [Server settings](#part-4-server-settings)
 | `POST /auth/forgot-password`, `POST /auth/reset-password` | | As before |
 | `PUT /notifications/push-token` | `{ "token": "ExponentPushToken[...]", "platform": "android" \| "ios" }` | Call after login. Pushes are sent through **Expo**, so register the Expo push token (`getExpoPushTokenAsync`), not a raw FCM/APNs token |
 
+### Continue with Google / Apple
+
+| Endpoint | Body | Notes |
+|---|---|---|
+| `POST /auth/google` | `{ "idToken": "...", "platform": "ios" \| "android" }` | ID token from the native Google SDK |
+| `POST /auth/apple` | `{ "identityToken": "...", "rawNonce": "...", "authorizationCode": "...", "fullName": { "givenName", "familyName" }, "platform": "ios" }` | `rawNonce` is the unhashed value whose SHA-256 was given to Apple. Apple sends the name only the first time, so pass it whenever you have it |
+| `POST /auth/complete-profile` (logged in) | `{ "phone": "080...", "name": "..." }` | Adds the phone a Google/Apple sign-up lacks. `409 PHONE_IN_USE` if another account has it (either `0...` or `+234...` form) |
+
+Both return the same shape as `/auth/login`, plus `isNewUser`, `linked` and `needsProfile`. What happens:
+
+1. An account already linked to this Google/Apple identity signs in, even if its email changed.
+2. Otherwise an account with the **same email** gets linked (`linked: true`), as long as the provider verified the email. If that account had never verified its email, its password is removed and all its sessions end, because someone else may have registered that address.
+3. Otherwise a new **customer** account is created: email-verified, `hasPassword: false`, no phone. When `needsProfile` is true, send the user to complete-profile before anything else.
+
+Errors (all carry a `code`): `SOCIAL_TOKEN_INVALID` / `SOCIAL_TOKEN_EXPIRED` (401), `SOCIAL_EMAIL_MISSING` (400), `ACCOUNT_DEACTIVATED` / `ACCOUNT_DELETED` / `ACCOUNT_LOCKED` / `ROLE_NOT_ALLOWED` (403, admins and company admins can't use social sign-in), `EMAIL_NOT_VERIFIED_BY_PROVIDER` / `PROVIDER_ACCOUNT_MISMATCH` (409), `PROVIDER_NOT_CONFIGURED` (503), `RATE_LIMITED` (429; limit is 30 per IP per 15 minutes).
+
+Accounts without a password (`user.hasPassword === false`):
+- `POST /auth/login` returns `400 PASSWORD_NOT_SET` and says which provider to use.
+- `POST /auth/change-password` (or `PUT /users/change-password`) sets a first password with just `{ newPassword }`. Forgot password works as well.
+- `DELETE /users/account` takes `{ "confirm": "DELETE" }` in place of the password. When an account is deleted, its Apple grant is revoked.
+
+Server env: `GOOGLE_CLIENT_IDS` (comma-separated; must include the **Web** client ID the app passes as `webClientId`, plus the iOS one), `APPLE_CLIENT_IDS` (default `com.usman260.rider`), and optionally `APPLE_TEAM_ID`, `APPLE_KEY_ID`, `APPLE_PRIVATE_KEY` (the Sign in with Apple `.p8` key, newlines may be written as `\n`). The Apple key is what makes revoke-on-delete work. On first start, the server switches the `phone_1` index to a partial unique index by itself.
+
 ---
 
 ## 2. Onboarding checklist
@@ -1166,6 +1189,8 @@ Set these in the hosting dashboard (Render), not only in `.env`. All are optiona
 | `PREMBLY_LIVENESS_THRESHOLD` | `0.8` | Selfie liveness score needed to pass |
 | `KYC_GUARANTOR_LINK_BASE_URL` | `FRONTEND_URL` | Site hosting the guarantor page |
 | `FLW_SECRET_KEY`, `FLW_SECRET_HASH` | none, **required** | Flutterwave payments, payouts and webhook check |
+| `FLW_IP_RETRY_ATTEMPTS` | `8` | Without a proxy: how many fresh connections to try when Flutterwave refuses a transfer because of the IP whitelist |
+| `FLW_PROXY_URL` | none | Static-IP proxy for Flutterwave transfers (Flutterwave's IP whitelist). `QUOTAGUARDSTATIC_URL` / `FIXIE_URL` also work |
 | `PLATFORM_FEE_PERCENTAGE` | `10` | Riderr's commission; `RIDE_PLATFORM_FEE_PERCENTAGE` for rides |
 | `PLATFORM_BANK_NAME`, `PLATFORM_ACCOUNT_NUMBER`, `PLATFORM_ACCOUNT_NAME` | none | Fallback transfer account. Placeholders are refused; without a real account, customers are asked to pay by card |
 | `COMMISSION_OWED_LIMIT` | `5000` | Cash commission a rider can owe before being blocked (`0` = no limit) |

@@ -25,14 +25,14 @@ const ISSUES = [
     test: /ip (address )?(is )?not whitelisted|whitelist/i,
     retry: true,
     rider: "Riderr is fixing a payment setting. Your money will be sent automatically.",
-    admin: "Flutterwave refused transfers because the server's IP isn't whitelisted. Add Render's outbound IP addresses in Flutterwave → Settings → Whitelisted IP addresses (or turn IP whitelisting off).",
+    admin: "Flutterwave refused transfers because the server's IP isn't whitelisted. Render's IP changes, so route transfers through a static-IP proxy: set FLW_PROXY_URL on Render (e.g. a QuotaGuard Static or Fixie URL) and whitelist the proxy's IP(s) in Flutterwave → Settings → IP Whitelisting. GET /api/admin/payouts/setup-check shows the IP to whitelist.",
   },
   {
     code: "PAYOUT_NOT_ENABLED",
-    test: /not (enabled|activated|allowed) .*transfer|transfers? (are |is )?(not|disabled)|payouts? (are |is )?(not|disabled)|feature is not enabled|compliance|kyc.*(pending|incomplete)|account (is )?(not )?approved/i,
+    test: /not (enabled|activated|allowed) .*transfer|transfers? (are |is )?(not|disabled)|payouts? (are |is )?(not|disabled)|feature is not enabled|compliance|kyc.*(pending|incomplete)|account (is )?(not )?approved|cannot be processed.*account administrator|contact your account administrator/i,
     retry: true,
     rider: "Riderr is fixing a payment setting. Your money will be sent automatically.",
-    admin: "Flutterwave says transfers aren't enabled on Riderr's account (often pending compliance/KYC). Contact Flutterwave support to enable payouts; failed payouts will be retried automatically.",
+    admin: "Flutterwave says transfers aren't enabled on Riderr's account (often pending compliance/KYC, or “This request cannot be processed. Please contact your account administrator”). Contact Flutterwave support to enable payouts/transfers on the live account; failed payouts will be retried automatically.",
   },
   {
     code: "PAYOUT_KEY_REJECTED",
