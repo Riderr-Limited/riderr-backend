@@ -13,6 +13,7 @@
 import mongoose from "mongoose";
 import bcrypt from "bcryptjs";
 import crypto from "crypto";
+import dns from "dns";
 import dotenv from "dotenv";
 import User from "../models/user.models.js";
 import Partner from "../models/partner.model.js";
@@ -27,7 +28,16 @@ const APPROVE = process.argv.includes("--approve");
 const run = async () => {
   if (PASSWORD.length < 8) throw new Error("DEMO_MERCHANT_PASSWORD must be at least 8 characters");
   if (!process.env.MONGODB_URL) throw new Error("MONGODB_URL is not set");
-  await mongoose.connect(process.env.MONGODB_URL);
+  try {
+    await mongoose.connect(process.env.MONGODB_URL);
+  } catch (e) {
+    // Some home/ISP DNS servers can't answer the SRV lookup mongodb+srv:// needs
+    // ("querySrv EBADRESP / ECONNREFUSED"). Retry with public DNS.
+    if (!/querySrv|ENOTFOUND|EBADRESP|ECONNREFUSED/.test(String(e?.message))) throw e;
+    console.log("Your DNS couldn't find the database address; retrying with public DNS (1.1.1.1, 8.8.8.8)...");
+    dns.setServers(["1.1.1.1", "8.8.8.8"]);
+    await mongoose.connect(process.env.MONGODB_URL);
+  }
 
   let user = await User.findOne({ email: EMAIL });
   if (user && user.role !== "merchant") {
