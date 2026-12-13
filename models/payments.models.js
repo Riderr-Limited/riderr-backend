@@ -68,7 +68,7 @@ const paymentSchema = new mongoose.Schema(
 
     gateway: {
       type: String,
-      enum: ["paystack", "flutterwave"],
+      enum: ["paystack", "flutterwave", "merchant"],
       default:
         process.env.PAYMENT_PROVIDER === "flutterwave"
           ? "flutterwave"
@@ -120,6 +120,9 @@ const paymentSchema = new mongoose.Schema(
         "opay",
         "checkout", // Flutterwave payment page; the channel used is saved on payment
         "cash",
+        // Merchant API order: the merchant collected the fee from its shopper
+        // and pays Riderr later (PartnerLedgerEntry). No gateway, no refund here.
+        "merchant_billed",
       ],
       default: "card",
     },

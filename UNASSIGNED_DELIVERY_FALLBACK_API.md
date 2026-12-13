@@ -3,11 +3,16 @@
 **Written for:** engineers integrating the Riderr admin dashboard.
 
 This document covers one specific feature: what happens when a delivery
-(from the Partner API or the main app) has **no driver assigned**, and how
+(from the Merchant API or the main app) has **no driver assigned**, and how
 the admin dashboard hooks into the fallback so a human can assign one
-manually. It's a focused extract of what's already in
-[PARTNER_ADMIN_API.md](PARTNER_ADMIN_API.md) — read that for partner
-account management, this one just for the fallback flow end-to-end.
+manually. Merchant accounts are covered in [ADMIN_API.md §15](ADMIN_API.md#15-merchants).
+
+> **Merchant API deliveries** (`source: "partner_api"`) now go through
+> priority dispatch like app deliveries: any nearby rider, company or
+> individual, can take them, and they have no `companyId`. To assign one by
+> hand, use `GET /api/admin/drivers/for-assignment` to find a rider, rather
+> than filtering by company as in step 2 below. The example responses below
+> are from the older Partner API.
 
 ---
 

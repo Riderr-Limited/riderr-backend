@@ -77,6 +77,17 @@ const deliverySchema = new mongoose.Schema({
     type: Date,
     default: null,
   },
+  // Merchant API orders (services/partner/). The fee comes from the quote the
+  // shopper saw; `emitted` lists the webhook events already created, and
+  // `closed` is set once nothing more can happen (delivered, cancelled, failed).
+  partner: {
+    // (No defaults, so app deliveries don't get an empty `partner` object.)
+    quoteId: { type: mongoose.Schema.Types.ObjectId, ref: "PartnerQuote", default: undefined },
+    idempotencyKey: { type: String, default: undefined },
+    emitted: { type: [String], default: undefined },
+    closed: { type: Boolean, default: undefined },
+    cancellationFee: { type: Number, default: undefined },
+  },
 
   // Customer details
   customerName: {
@@ -326,6 +337,13 @@ deliverySchema.index({ createdAt: -1 });
 //  NEW: Index for rejection filtering
 deliverySchema.index({ 'rejectedByDrivers.driverId': 1 });
 deliverySchema.index({ partnerId: 1, status: 1 });
+deliverySchema.index({ partnerId: 1, createdAt: -1 });
+// Merchant orders still being followed (jobs/partnerEvents.js).
+deliverySchema.index({ partnerId: 1, "partner.closed": 1 }, { partialFilterExpression: { partnerId: { $type: "objectId" } } });
+deliverySchema.index(
+  { partnerId: 1, "partner.idempotencyKey": 1 },
+  { unique: true, partialFilterExpression: { "partner.idempotencyKey": { $type: "string" } } }
+);
 deliverySchema.index({ status: 1, "dispatch.enabled": 1, "dispatch.nextWaveAt": 1 });
 deliverySchema.index({ status: 1, "schedule.hold": 1, "schedule.releaseAt": 1 });
 
