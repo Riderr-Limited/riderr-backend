@@ -1,122 +1,187 @@
 import mongoose from "mongoose";
-import bcrypt from "bcrypt";
 import crypto from "crypto";
 
 /**
- * Partner = an external platform (ecommerce store, marketplace, etc.)
- * that consumes Riderr's delivery service through the Partner API
- * instead of through the normal customer app/website.
+ * Partner = a merchant (online shop, marketplace...) that sends deliveries to
+ * Riderr from its own website through the Merchant API (/api/partner/v1).
+ *
+ * A merchant signs up in the developer portal (role "merchant" user, see
+ * controllers/merchantPortal.controller.js). It gets test keys straight away;
+ * live keys once a Riderr admin approves the business (status "active").
+ *
+ * Money: the merchant collects the delivery fee from its shopper together with
+ * the goods, and pays Riderr afterwards. What it owes is the sum of its
+ * PartnerLedgerEntry rows (services/partner/ledger.service.js).
+ *
+ * See MERCHANT_API.md and DEVELOPER_PORTAL_API.md.
  */
+
+export const MODES = ["test", "live"];
+
+// API keys: "sk_test_..." / "sk_live_...". Only a SHA-256 hash is stored (the
+// keys are long and random, so a slow hash adds nothing). The key is shown once.
+const KeySchema = new mongoose.Schema(
+  {
+    hash: { type: String, default: null },
+    prefix: { type: String, default: null }, // first characters, to recognise it in the portal
+    last4: { type: String, default: null },
+    createdAt: { type: Date, default: null },
+    lastUsedAt: { type: Date, default: null },
+  },
+  { _id: false }
+);
+
+const WebhookSchema = new mongoose.Schema(
+  {
+    url: { type: String, default: null },
+    // Used to sign every webhook (HMAC-SHA256). Riderr needs the plain value to
+    // sign, so it is stored as is and never returned after it is created.
+    secret: { type: String, default: null, select: false },
+    secretCreatedAt: { type: Date, default: null },
+  },
+  { _id: false }
+);
+
+const PickupLocationSchema = new mongoose.Schema({
+  name: { type: String, required: true, trim: true },
+  address: { type: String, required: true, trim: true },
+  lat: { type: Number, required: true, min: -90, max: 90 },
+  lng: { type: Number, required: true, min: -180, max: 180 },
+  contactName: { type: String, trim: true },
+  contactPhone: { type: String, required: true, trim: true },
+  instructions: { type: String, trim: true },
+  isDefault: { type: Boolean, default: false },
+  isActive: { type: Boolean, default: true },
+  createdAt: { type: Date, default: Date.now },
+});
+
 const PartnerSchema = new mongoose.Schema(
   {
-    businessName: {
-      type: String,
-      required: [true, "Business name is required"],
-      trim: true,
-    },
+    // The merchant's developer-portal login (User with role "merchant").
+    ownerUserId: { type: mongoose.Schema.Types.ObjectId, ref: "User", index: true },
 
-    contactName: {
-      type: String,
-      required: [true, "Contact name is required"],
-      trim: true,
-    },
+    businessName: { type: String, required: [true, "Business name is required"], trim: true },
+    contactName: { type: String, required: [true, "Contact name is required"], trim: true },
+    contactEmail: { type: String, required: [true, "Contact email is required"], lowercase: true, trim: true },
+    contactPhone: { type: String, required: [true, "Contact phone is required"], trim: true },
+    website: { type: String, trim: true, default: null },
+    businessAddress: { type: String, trim: true, default: null },
+    cacNumber: { type: String, trim: true, default: null }, // company registration number, for the admin review
 
-    contactEmail: {
-      type: String,
-      required: [true, "Contact email is required"],
-      unique: true,
-      lowercase: true,
-      trim: true,
-    },
-
-    contactPhone: {
-      type: String,
-      required: [true, "Contact phone is required"],
-      trim: true,
-    },
-
-    // Public identifier sent as the X-API-Key header
-    apiKey: {
-      type: String,
-      required: true,
-      unique: true,
-      index: true,
-    },
-
-    // Only the bcrypt hash of the secret is stored; the plaintext secret
-    // is shown once at creation time, like Stripe/Paystack secret keys.
-    apiSecretHash: {
-      type: String,
-      required: true,
-      select: false,
-    },
-
+    // pending_review: signed up, test mode only, waiting for a Riderr admin
+    // active:         approved, live keys allowed
+    // rejected:       not approved (test keys stop working too)
+    // suspended:      stopped by an admin (no API access in either mode)
     status: {
       type: String,
-      enum: ["active", "suspended"],
-      default: "active",
+      enum: ["pending_review", "active", "rejected", "suspended"],
+      default: "pending_review",
       index: true,
     },
+    review: {
+      reviewedBy: { type: mongoose.Schema.Types.ObjectId, ref: "User" },
+      reviewedAt: Date,
+      note: String,
+    },
+    suspendedReason: { type: String, default: null },
 
-    // If set, orders from this partner must use one of these delivery
-    // companies. Empty array = any active company is allowed.
-    allowedCompanyIds: [
-      {
-        type: mongoose.Schema.Types.ObjectId,
-        ref: "Company",
-      },
-    ],
-
-    createdBy: {
-      type: mongoose.Schema.Types.ObjectId,
-      ref: "User",
+    keys: {
+      test: { type: KeySchema, default: () => ({}) },
+      live: { type: KeySchema, default: () => ({}) },
     },
 
-    lastUsedAt: {
-      type: Date,
-      default: null,
+    webhooks: {
+      test: { type: WebhookSchema, default: () => ({}) },
+      live: { type: WebhookSchema, default: () => ({}) },
     },
 
-    requestCount: {
-      type: Number,
-      default: 0,
+    pickupLocations: [PickupLocationSchema],
+
+    billing: {
+      // New live orders are refused once what the merchant owes (plus the fees
+      // of its live orders still in progress) would go past this. 0 = no limit.
+      creditLimit: { type: Number, default: 0, min: 0 },
     },
+
+    lastUsedAt: { type: Date, default: null },
+    requestCount: { type: Number, default: 0 },
   },
   { timestamps: true }
 );
 
-PartnerSchema.methods.canOperate = function () {
-  return this.status === "active";
+PartnerSchema.index({ "keys.test.hash": 1 }, { unique: true, partialFilterExpression: { "keys.test.hash": { $type: "string" } } });
+PartnerSchema.index({ "keys.live.hash": 1 }, { unique: true, partialFilterExpression: { "keys.live.hash": { $type: "string" } } });
+
+export const hashKey = (key) => crypto.createHash("sha256").update(String(key)).digest("hex");
+
+/** A fresh secret key for a mode. The plain key is returned only from here. */
+PartnerSchema.statics.newApiKey = (mode) => {
+  const key = `sk_${mode}_${crypto.randomBytes(24).toString("base64url")}`;
+  return {
+    key,
+    record: { hash: hashKey(key), prefix: key.slice(0, 12), last4: key.slice(-4), createdAt: new Date(), lastUsedAt: null },
+  };
 };
 
-PartnerSchema.methods.verifySecret = function (plainSecret) {
-  return bcrypt.compare(plainSecret, this.apiSecretHash);
+PartnerSchema.statics.newWebhookSecret = () => `whsec_${crypto.randomBytes(24).toString("base64url")}`;
+
+/** Can this mode be used right now? Returns null, or { status, code, message }. */
+PartnerSchema.methods.modeBlock = function (mode) {
+  if (this.status === "suspended") {
+    return { status: 403, code: "MERCHANT_SUSPENDED", message: "This merchant account is suspended. Contact Riderr." };
+  }
+  if (this.status === "rejected") {
+    return { status: 403, code: "MERCHANT_REJECTED", message: "This merchant account was not approved. Contact Riderr." };
+  }
+  if (mode === "live" && this.status !== "active") {
+    return { status: 403, code: "LIVE_NOT_APPROVED", message: "Live mode opens once Riderr approves your business. Use your test key until then." };
+  }
+  return null;
 };
 
-PartnerSchema.methods.toPublicJSON = function () {
+PartnerSchema.methods.activePickupLocations = function () {
+  return (this.pickupLocations || []).filter((l) => l.isActive);
+};
+
+const maskedKey = (k) => (k?.hash ? { prefix: k.prefix, last4: k.last4, createdAt: k.createdAt, lastUsedAt: k.lastUsedAt } : null);
+
+PartnerSchema.methods.toPortalJSON = function () {
   return {
     id: this._id,
     businessName: this.businessName,
     contactName: this.contactName,
     contactEmail: this.contactEmail,
     contactPhone: this.contactPhone,
-    apiKey: this.apiKey,
+    website: this.website,
+    businessAddress: this.businessAddress,
+    cacNumber: this.cacNumber,
     status: this.status,
-    allowedCompanyIds: this.allowedCompanyIds,
-    lastUsedAt: this.lastUsedAt,
-    requestCount: this.requestCount,
+    reviewNote: this.review?.note || null,
+    reviewedAt: this.review?.reviewedAt || null,
+    suspendedReason: this.status === "suspended" ? this.suspendedReason : null,
+    liveEnabled: this.status === "active",
+    keys: { test: maskedKey(this.keys?.test), live: maskedKey(this.keys?.live) },
+    webhooks: {
+      test: { url: this.webhooks?.test?.url || null, hasSecret: !!this.webhooks?.test?.secretCreatedAt },
+      live: { url: this.webhooks?.live?.url || null, hasSecret: !!this.webhooks?.live?.secretCreatedAt },
+    },
+    pickupLocations: this.activePickupLocations().map(pickupLocationView),
+    creditLimit: this.billing?.creditLimit || 0,
     createdAt: this.createdAt,
   };
 };
 
-// Generates a fresh apiKey/apiSecret pair. The secret is returned in
-// plaintext ONLY from this call so it can be shown to the admin once.
-PartnerSchema.statics.generateCredentials = async function () {
-  const apiKey = `pk_${crypto.randomBytes(16).toString("hex")}`;
-  const apiSecret = `sk_${crypto.randomBytes(32).toString("hex")}`;
-  const apiSecretHash = await bcrypt.hash(apiSecret, 10);
-  return { apiKey, apiSecret, apiSecretHash };
-};
+export const pickupLocationView = (l) => ({
+  id: l._id,
+  name: l.name,
+  address: l.address,
+  lat: l.lat,
+  lng: l.lng,
+  contactName: l.contactName || null,
+  contactPhone: l.contactPhone,
+  instructions: l.instructions || null,
+  isDefault: !!l.isDefault,
+});
 
 const Partner = mongoose.model("Partner", PartnerSchema);
 export default Partner;

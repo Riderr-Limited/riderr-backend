@@ -4,7 +4,6 @@ import User from "../models/user.models.js";
 import Company from "../models/company.models.js";
 import mongoose from "mongoose";
 import { validationResult } from "express-validator";
-import { calculateFare } from "../utils/fareCalculator.js";
 import { sendNotification, NotificationTemplates } from "../utils/notification.js";
 import crypto from "crypto";
 import { smartReverseGeocode } from "../utils/geocoding.js";
@@ -18,7 +17,7 @@ import { markRefundPending, pendingRefundMessage } from "../services/payments/re
 import { getActiveJob, getActiveJobs, activeJobBlock, riderBusyBlock, capacityBlock, stackingContext, jobCapacityProblem } from "../services/rider/activeJob.service.js";
 import { verifyHandover, handoverErrorResponse, newHandoverCodes, getHandoverCodes } from "../services/delivery/handover.service.js";
 import { scheduleFromBooking, notOnHold, listMarketplace, claimScheduled, unclaimScheduled, listMyScheduled } from "../services/delivery/scheduled.service.js";
-import { getRoute } from "../services/maps/routing.service.js";
+import { priceDelivery, PricingError } from "../services/delivery/pricing.service.js";
 import { openRequestsQuery, radiusFromQuery, requestRadiusKm, isPayable } from "../services/delivery/openRequests.service.js";
 
 // Notify all admin users
@@ -2292,42 +2291,20 @@ export const calculateDeliveryFare = async (req, res) => {
     console.log(` Pickup: ${pickupAddress.formattedAddress}`);
     console.log(` Dropoff: ${dropoffAddress.formattedAddress}`);
 
-    // Road distance and time (Google Routes when GOOGLE_MAPS_API_KEY is set;
-    // otherwise an estimate). Cached for 15 min, so quote and booking match.
-    const route = await getRoute({ lat: Number(pickup.lat), lng: Number(pickup.lng) }, { lat: Number(dropoff.lat), lng: Number(dropoff.lng) });
-    const distance = route.distanceMeters / 1000;
-    const routeMinutes = route.durationSeconds ? Math.ceil(route.durationSeconds / 60) : Math.ceil(distance * 3);
+    // Road distance, limits and fare: shared with merchant quotes.
+    let priced;
+    try {
+      priced = await priceDelivery({ pickup, dropoff, itemType, itemWeight });
+    } catch (e) {
+      if (e instanceof PricingError) return res.status(e.statusCode).json(e.body);
+      throw e;
+    }
+    const distance = priced.distanceKm;
+    const fareDetails = priced.fare;
 
     console.log(` Distance calculated: ${distance.toFixed(2)} km`);
 
-    // Too close is about the two points themselves (straight line), not the road.
-    const apartMeters = Math.round(calculateDistance(pickup.lat, pickup.lng, dropoff.lat, dropoff.lng) * 1000);
-    if (apartMeters < 100) {
-      return res.status(400).json({
-        success: false,
-        code: "LOCATIONS_TOO_CLOSE",
-        message: apartMeters === 0
-          ? "Pickup and drop-off are the same place. Choose the drop-off location."
-          : `Pickup and drop-off are only ${apartMeters} m apart (minimum 100 m)`,
-        distanceMeters: apartMeters,
-        received: { pickup: { lat: pickup.lat, lng: pickup.lng }, dropoff: { lat: dropoff.lat, lng: dropoff.lng } },
-      });
-    }
-
-    if (distance > 100) {
-      return res.status(400).json({
-        success: false,
-        message: "Delivery distance exceeds maximum limit (100km)",
-      });
-    }
-
-    const fareDetails = calculateFare({
-      distance,
-      itemWeight: parseFloat(itemWeight) || 1,
-      itemType: itemType || "parcel",
-    });
-
-    const estimatedDurationMin = routeMinutes;
+    const estimatedDurationMin = priced.durationMin;
 
     let nearbyDriversCount = 0;
     let nearbyDriversInfo = [];
@@ -2611,38 +2588,17 @@ export const createDeliveryRequest = async (req, res) => {
       }
     }
 
-    // Road distance and time (Google Routes when GOOGLE_MAPS_API_KEY is set;
-    // otherwise an estimate). Cached for 15 min, so quote and booking match.
-    const route = await getRoute({ lat: Number(pickup.lat), lng: Number(pickup.lng) }, { lat: Number(dropoff.lat), lng: Number(dropoff.lng) });
-    const distance = route.distanceMeters / 1000;
-    const routeMinutes = route.durationSeconds ? Math.ceil(route.durationSeconds / 60) : Math.ceil(distance * 3);
-
-    // Too close is about the two points themselves (straight line), not the road.
-    const apartMeters = Math.round(calculateDistance(pickup.lat, pickup.lng, dropoff.lat, dropoff.lng) * 1000);
-    if (apartMeters < 100) {
-      return res.status(400).json({
-        success: false,
-        code: "LOCATIONS_TOO_CLOSE",
-        message: apartMeters === 0
-          ? "Pickup and drop-off are the same place. Choose the drop-off location."
-          : `Pickup and drop-off are only ${apartMeters} m apart (minimum 100 m)`,
-        distanceMeters: apartMeters,
-        received: { pickup: { lat: pickup.lat, lng: pickup.lng }, dropoff: { lat: dropoff.lat, lng: dropoff.lng } },
-      });
+    // Road distance, limits and fare: shared with merchant quotes.
+    let priced;
+    try {
+      priced = await priceDelivery({ pickup, dropoff, itemType, itemWeight });
+    } catch (e) {
+      if (e instanceof PricingError) return res.status(e.statusCode).json(e.body);
+      throw e;
     }
-
-    if (distance > 100) {
-      return res.status(400).json({
-        success: false,
-        message: "Delivery distance exceeds maximum limit (100km)",
-      });
-    }
-
-    const fareDetails = calculateFare({
-      distance,
-      itemWeight: parseFloat(itemWeight) || 1,
-      itemType: itemType || "parcel",
-    });
+    const distance = priced.distanceKm;
+    const routeMinutes = priced.durationMin;
+    const fareDetails = priced.fare;
 
     if (expectedFare && Math.abs(fareDetails.totalFare - expectedFare) > 50) {
       console.warn(` Fare mismatch - Expected: ${expectedFare}, Actual: ${fareDetails.totalFare}`);

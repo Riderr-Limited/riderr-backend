@@ -13,7 +13,8 @@ const UserSchema = new mongoose.Schema(
   {
     role: {
       type: String,
-      enum: ["customer", "company_admin", "driver", "admin"],
+      // merchant: a business using the Merchant API (developer portal login)
+      enum: ["customer", "company_admin", "driver", "admin", "merchant"],
       required: [true, "Role is required"]
     },
 
