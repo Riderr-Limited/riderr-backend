@@ -98,7 +98,10 @@ const PartnerSchema = new mongoose.Schema(
     pickupLocations: [PickupLocationSchema],
 
     billing: {
-      // New live orders are refused once what the merchant owes (plus the fees
+      // prepaid: the merchant tops up first and each live order is paid from
+      // that balance. postpaid: the merchant pays afterwards (credit limit).
+      mode: { type: String, enum: ["prepaid", "postpaid"], default: "prepaid" },
+      // Postpaid only. New live orders are refused once what the merchant owes (plus the fees
       // of its live orders still in progress) would go past this. 0 = no limit.
       creditLimit: { type: Number, default: 0, min: 0 },
     },
@@ -166,6 +169,7 @@ PartnerSchema.methods.toPortalJSON = function () {
       live: { url: this.webhooks?.live?.url || null, hasSecret: !!this.webhooks?.live?.secretCreatedAt },
     },
     pickupLocations: this.activePickupLocations().map(pickupLocationView),
+    billingMode: this.billing?.mode === "postpaid" ? "postpaid" : "prepaid",
     creditLimit: this.billing?.creditLimit || 0,
     createdAt: this.createdAt,
   };
