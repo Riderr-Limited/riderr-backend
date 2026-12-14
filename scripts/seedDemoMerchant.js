@@ -4,7 +4,7 @@
 //   npm run seed-demo-merchant              # test mode only (safe default)
 //   npm run seed-demo-merchant -- --approve # also approve live mode
 //
-// The account: email already verified, one pickup location in Lagos, and a
+// The account: email already verified, one pickup location in Kabuga, Kano, and a
 // fresh test API key. It prints the login and the test key once.
 // Running it again resets the password and test key.
 //
@@ -24,6 +24,16 @@ const EMAIL = (process.env.DEMO_MERCHANT_EMAIL || "demo.merchant@riderr.ng").toL
 const PHONE = process.env.DEMO_MERCHANT_PHONE || "08000000001";
 const PASSWORD = process.env.DEMO_MERCHANT_PASSWORD || `Demo-${crypto.randomBytes(4).toString("hex")}`;
 const APPROVE = process.argv.includes("--approve");
+
+// The demo pickup location. Coordinates are Kabuga, Kano (approximate).
+const DEMO_ADDRESS = "Kabuga, Kano";
+const DEMO_LOCATION = {
+  name: "Demo store (Kabuga)",
+  address: DEMO_ADDRESS,
+  lat: 11.989,
+  lng: 8.495,
+  instructions: "Demo location",
+};
 
 const run = async () => {
   if (PASSWORD.length < 8) throw new Error("DEMO_MERCHANT_PASSWORD must be at least 8 characters");
@@ -73,19 +83,20 @@ const run = async () => {
       contactEmail: EMAIL,
       contactPhone: PHONE,
       website: "https://example.com",
-      businessAddress: "1 Allen Avenue, Ikeja, Lagos",
       status: "pending_review",
     });
   }
-  if (!partner.activePickupLocations().length) {
+  partner.businessAddress = DEMO_ADDRESS;
+  // Move the location this script made earlier (e.g. the old Ikeja one) to
+  // Kabuga; locations the user added in the portal are left alone.
+  const seeded = partner.pickupLocations.find((l) => l.instructions === DEMO_LOCATION.instructions);
+  if (seeded) {
+    seeded.set({ ...DEMO_LOCATION, isActive: true });
+  } else if (!partner.activePickupLocations().length) {
     partner.pickupLocations.push({
-      name: "Demo store (Ikeja)",
-      address: "1 Allen Avenue, Ikeja, Lagos",
-      lat: 6.6018,
-      lng: 3.3515,
+      ...DEMO_LOCATION,
       contactName: "Demo Merchant",
       contactPhone: PHONE,
-      instructions: "Demo location",
       isDefault: true,
     });
   }

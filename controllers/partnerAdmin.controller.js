@@ -11,6 +11,9 @@ import {
   getBillingSummary, listEntries, recordSettlement, recordAdjustment, listBalances, entryView,
 } from "../services/partner/ledger.service.js";
 import { listEvents } from "../services/partner/webhook.service.js";
+import {
+  listSettlementRecords, settlementSummary, reconcilePartner, reconcileAll, resolveSettlement,
+} from "../services/partner/settlement.service.js";
 import { MerchantError, pageParams, pagination, parseMode } from "../services/partner/common.js";
 
 const ok = (res, data, status = 200, extra = {}) => res.status(status).json({ success: true, ...extra, data });
@@ -90,10 +93,16 @@ export const getPartner = async (req, res) => {
   ok(res, await adminView(await loadPartner(req.params.partnerId), { withBilling: true }));
 };
 
-/** PATCH /:partnerId/approve { creditLimit?, note? }: live mode opens. */
+const readAllowBilled = (v) => {
+  if (typeof v !== "boolean") throw new MerchantError(400, "VALIDATION_FAILED", "allowBilled must be true or false");
+  return v;
+};
+
+/** PATCH /:partnerId/approve { allowBilled?, creditLimit?, note? }: live mode opens. */
 export const approvePartner = async (req, res) => {
   const p = await loadPartner(req.params.partnerId);
   if (p.status === "active") throw new MerchantError(409, "ALREADY_ACTIVE", "This merchant is already approved");
+  if (req.body?.allowBilled !== undefined) p.billing.allowBilled = readAllowBilled(req.body.allowBilled);
   if (req.body?.creditLimit !== undefined) p.billing.creditLimit = readCreditLimit(req.body.creditLimit);
   p.status = "active";
   p.suspendedReason = null;
@@ -145,6 +154,48 @@ export const setCreditLimit = async (req, res) => {
   p.billing.creditLimit = readCreditLimit(req.body?.creditLimit);
   await p.save();
   ok(res, await getBillingSummary(p));
+};
+
+/** PATCH /:partnerId/billing { allowBilled?, creditLimit? } */
+export const setBilling = async (req, res) => {
+  const p = await loadPartner(req.params.partnerId);
+  const b = req.body || {};
+  if (b.allowBilled === undefined && b.creditLimit === undefined) throw new MerchantError(400, "VALIDATION_FAILED", "Send allowBilled and/or creditLimit");
+  if (b.allowBilled !== undefined) p.billing.allowBilled = readAllowBilled(b.allowBilled);
+  if (b.creditLimit !== undefined) p.billing.creditLimit = readCreditLimit(b.creditLimit);
+  await p.save();
+  ok(res, { allowBilled: p.billing.allowBilled, ...(await getBillingSummary(p)) });
+};
+
+/** GET /settlements?partnerId=&status=&overdue=true&reference=&page= */
+export const getSettlements = async (req, res) => {
+  const { records, pagination: pg } = await listSettlementRecords(req.query);
+  ok(res, records, 200, { pagination: pg });
+};
+
+/** GET /settlements/summary?partnerId= */
+export const getSettlementsSummary = async (req, res) => {
+  if (req.query.partnerId && !/^[a-f0-9]{24}$/i.test(String(req.query.partnerId))) throw new MerchantError(400, "INVALID_ID", "Invalid partnerId");
+  ok(res, await settlementSummary(req.query.partnerId || null));
+};
+
+/** POST /settlements/reconcile { partnerId? }: match with the gateways now. */
+export const postReconcile = async (req, res) => {
+  const id = req.body?.partnerId;
+  if (id) {
+    const p = await loadPartner(id);
+    try {
+      return ok(res, await reconcilePartner(p._id));
+    } catch (e) {
+      throw new MerchantError(502, "GATEWAY_UNAVAILABLE", `Couldn't read the merchant's settlements: ${e.message}`);
+    }
+  }
+  ok(res, await reconcileAll());
+};
+
+/** PATCH /settlements/:settlementId { status: settled|written_off, note, bankReference?, settledAt? } */
+export const patchSettlement = async (req, res) => {
+  ok(res, await resolveSettlement(req.params.settlementId, req.body || {}, req.user._id));
 };
 
 /** GET /:partnerId/ledger?type=&from=&to=&page= */

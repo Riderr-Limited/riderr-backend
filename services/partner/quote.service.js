@@ -6,6 +6,7 @@ import PartnerQuote from "../../models/partnerQuote.model.js";
 import { pickupLocationView } from "../../models/partner.model.js";
 import { priceDelivery, PricingError } from "../delivery/pricing.service.js";
 import { forwardGeocode } from "../../utils/geocoding.js";
+import { splitInstructions } from "./settlement.service.js";
 import { MerchantError, requireCoords, requireString, optionalString, requirePhone, isObjectId } from "./common.js";
 
 export const quoteTtlHours = () => {
@@ -132,7 +133,7 @@ export const createQuote = async (partner, mode, body = {}) => {
     expiresAt: new Date(Date.now() + quoteTtlHours() * 3600 * 1000),
   });
 
-  return { ...quoteView(quote), ...(dropoff.geocoded ? { dropoffGeocoded: { formattedAddress: dropoff.formattedAddress } } : {}) };
+  return { ...quoteView(quote), settlement: splitInstructions(partner, quote.fare.totalFare), ...(dropoff.geocoded ? { dropoffGeocoded: { formattedAddress: dropoff.formattedAddress } } : {}) };
 };
 
 /** GET /quotes/:quoteId */
@@ -140,7 +141,7 @@ export const getQuote = async (partner, mode, quoteId) => {
   if (!isObjectId(String(quoteId || ""))) throw new MerchantError(400, "INVALID_ID", "Invalid quoteId");
   const q = await PartnerQuote.findOne({ _id: quoteId, partnerId: partner._id, mode }).lean();
   if (!q) throw new MerchantError(404, "QUOTE_NOT_FOUND", "Quote not found");
-  return quoteView(q);
+  return { ...quoteView(q), settlement: splitInstructions(partner, q.fare.totalFare) };
 };
 
 export { pickupLocationView };
