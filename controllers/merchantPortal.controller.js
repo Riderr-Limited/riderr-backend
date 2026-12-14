@@ -13,6 +13,9 @@ import { generateOTP, sendVerificationEmail } from "../services/email.service.js
 import { createQuote } from "../services/partner/quote.service.js";
 import { listOrders, getOrder, getOrderCodes, cancelOrder } from "../services/partner/order.service.js";
 import { getBillingSummary, listEntries } from "../services/partner/ledger.service.js";
+import {
+  settlementInfo, connectGateway, disconnectGateway, checkPayment, listSettlementRecords,
+} from "../services/partner/settlement.service.js";
 import { checkWebhookUrl, sendTestPing, listEvents, resendEvent } from "../services/partner/webhook.service.js";
 import {
   MerchantError, requireString, optionalString, requirePhone, requireCoords, parseMode, isObjectId,
@@ -344,4 +347,34 @@ export const getBilling = async (req, res) => {
 export const getLedger = async (req, res) => {
   const { entries, pagination } = await listEntries(req.partner._id, req.query);
   ok(res, entries, 200, { pagination });
+};
+
+// ---------------------------------------------------------------------------
+// Settlement: Riderr's fee paid by splitting the shopper's payment
+// ---------------------------------------------------------------------------
+
+/** GET /settlement */
+export const getSettlement = async (req, res) => {
+  ok(res, settlementInfo(req.partner));
+};
+
+/** PUT /settlement { gateway, secretKey, subaccountCode? } */
+export const putSettlement = async (req, res) => {
+  ok(res, await connectGateway(req.partner, req.body || {}));
+};
+
+/** DELETE /settlement */
+export const deleteSettlement = async (req, res) => {
+  ok(res, await disconnectGateway(req.partner));
+};
+
+/** GET /settlement/check?reference=&fee= */
+export const getSettlementCheck = async (req, res) => {
+  ok(res, await checkPayment(req.partner, req.query));
+};
+
+/** GET /settlements?status=&reference=&page= : each live delivery's fee and whether it reached Riderr. */
+export const getSettlementRecords = async (req, res) => {
+  const { records, pagination } = await listSettlementRecords(req.query, req.partner._id);
+  ok(res, records, 200, { pagination });
 };

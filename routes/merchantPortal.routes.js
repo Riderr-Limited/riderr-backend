@@ -15,7 +15,7 @@ import {
   signupMerchant, loadMerchant, getAccount, updateAccount, getKeys, rollKey,
   listLocations, addLocation, updateLocation, deleteLocation,
   getWebhooks, setWebhook, rollWebhookSecret, testWebhook, getWebhookEvents, postResendEvent,
-  getDeliveries, getDelivery, getDeliveryCodes, postCancelDelivery, postQuote, getBilling, getLedger,
+  getDeliveries, getDelivery, getDeliveryCodes, postCancelDelivery, postQuote, getBilling, getLedger, getSettlement, putSettlement, deleteSettlement, getSettlementCheck, getSettlementRecords,
 } from "../controllers/merchantPortal.controller.js";
 
 const router = express.Router();
@@ -80,6 +80,12 @@ router.post("/deliveries/:deliveryId/cancel", postCancelDelivery);
 
 router.get("/billing", getBilling);
 router.get("/billing/ledger", getLedger);
+
+router.get("/settlement", getSettlement);
+router.put("/settlement", putSettlement);
+router.delete("/settlement", deleteSettlement);
+router.get("/settlement/check", getSettlementCheck);
+router.get("/settlements", getSettlementRecords);
 
 router.use((req, res) => res.status(404).json({ success: false, code: "NOT_FOUND", message: `No portal endpoint ${req.method} ${req.originalUrl}` }));
 router.use(merchantErrorHandler);
