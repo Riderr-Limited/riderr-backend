@@ -22,6 +22,21 @@ const categoryFor = (name) => {
 };
 const PRIORITIES = new Set(["low", "medium", "high", "urgent"]);
 
+// Which per-category switch in User.notificationSettings silences a push.
+// Security, calls and support are never silenced. The in-app inbox entry is
+// always saved; only the push is skipped.
+const CATEGORY_SETTING = {
+  delivery: "deliveryUpdates",
+  order: "deliveryUpdates",
+  payment: "paymentAlerts",
+  promotion: "promotions", // opt-in: the schema defaults this to false
+};
+const pushAllowed = (settings, type) => {
+  if (settings?.pushEnabled === false) return false;
+  const key = CATEGORY_SETTING[type];
+  return !key || settings?.[key] !== false;
+};
+
 /**
  * Save notification to DB and optionally send push
  */
@@ -68,7 +83,7 @@ export const sendNotification = async ({
         ...(user?.deviceTokens || []),
       ].filter((t, i, arr) => arr.indexOf(t) === i); // dedupe
 
-      if (tokens.length && user?.notificationSettings?.pushEnabled !== false) {
+      if (tokens.length && pushAllowed(user?.notificationSettings, type)) {
         await sendPushNotification({ tokens, title, body: message, data: { ...data, notificationId: notification._id.toString() } });
 
         await Notification.findByIdAndUpdate(notification._id, {

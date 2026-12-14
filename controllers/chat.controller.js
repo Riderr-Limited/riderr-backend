@@ -4,6 +4,19 @@ import { validationResult } from "express-validator";
 import crypto from "crypto";
 import { sendNotification, NotificationTemplates } from "../utils/notification.js";
 
+// A delivery in one of these states is finished: no new messages or calls.
+const CLOSED_STATUSES = ["delivered", "completed", "cancelled", "failed"];
+
+function chatClosed(res, delivery, what) {
+  if (!CLOSED_STATUSES.includes(delivery?.status)) return false;
+  res.status(400).json({
+    success: false,
+    code: "CHAT_CLOSED",
+    message: `This delivery has ended, so ${what} is no longer available.`,
+  });
+  return true;
+}
+
 /**
  * Get chat history for a delivery
  */
@@ -57,6 +70,7 @@ export const sendMessage = async (req, res) => {
 
     // Determine receiver based on sender role
     const delivery = req.delivery;
+    if (chatClosed(res, delivery, "messaging")) return;
     const receiverId = req.isCustomer
       ? delivery.driverId.userId
       : delivery.customerId;
@@ -172,6 +186,7 @@ export const initiateVoiceCallFromChat = async (req, res) => {
 
     // Verify delivery access (reuse existing middleware logic)
     const delivery = req.delivery;
+    if (chatClosed(res, delivery, "calling")) return;
     const receiverId = req.isCustomer
       ? delivery.driverId.userId
       : delivery.customerId;

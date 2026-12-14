@@ -25,7 +25,7 @@ import { pendingRefundMessage } from "../payments/refund.service.js";
 import { underCommissionLimitFilter, payableRiderFilter, companyApprovedFilter } from "../payments/commission.service.js";
 import { notPausedFilter, acceptsPickup } from "../rider/schedule.service.js";
 import { filterForStacking } from "../rider/activeJob.service.js";
-import { releaseDueScheduled } from "../delivery/scheduled.service.js";
+import { releaseDueScheduled, announceNewScheduled } from "../delivery/scheduled.service.js";
 
 const num = (v, d) => (Number.isFinite(Number(v)) && v !== "" && v != null ? Number(v) : d);
 
@@ -556,6 +556,10 @@ export const redispatchRide = async (rideId, io) => {
 
 /** Background tick: start paid jobs, push due waves, expire stale rides. */
 export const processDispatchQueue = async (io) => {
+  // 0. Newly paid scheduled deliveries: tell nearby riders they're in the
+  // marketplace. Runs even when wave dispatch is switched off.
+  await announceNewScheduled({ io }).catch((e) => console.error("Scheduled announce failed:", e.message));
+
   const cfg = dispatchConfig();
   if (!cfg.enabled) return { started: 0, waves: 0, expiredRides: 0 };
 

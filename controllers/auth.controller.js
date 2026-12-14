@@ -1474,6 +1474,14 @@ export const updateProfile = async (req, res) => {
       data: updatedUser,
     });
   } catch (error) {
+    // Bad input is the caller's to fix: say what, instead of a generic 500.
+    if (error?.name === "ValidationError") {
+      const message = Object.values(error.errors || {})[0]?.message || "Invalid profile details";
+      return res.status(400).json({ success: false, message });
+    }
+    if (error?.code === 11000) {
+      return res.status(409).json({ success: false, message: "Phone number already in use" });
+    }
     console.error(" Update profile error:", error);
     res.status(500).json({
       success: false,

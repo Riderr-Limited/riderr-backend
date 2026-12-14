@@ -7,6 +7,11 @@ import { sendNotification } from "../utils/notification.js";
 import pkg from "agora-token";
 const { RtcTokenBuilder, RtcRole } = pkg;
 
+// A delivery or ride in one of these states is finished: no new calls.
+const CLOSED_STATUSES = ["delivered", "completed", "cancelled", "failed"];
+// How long a call may ring unanswered before it counts as missed.
+const UNANSWERED_CALL_MS = 60 * 1000;
+
 function generateAgoraToken(channelName, uid) {
   const appId = process.env.AGORA_APP_ID;
   const appCertificate = process.env.AGORA_APP_CERTIFICATE;
@@ -80,7 +85,29 @@ export const initiateVoiceCall = async (req, res) => {
         .json({ success: false, message: "Not found or access denied" });
     }
 
-    const { receiverId } = parties;
+    const { receiverId, contextDoc } = parties;
+
+    // Calls are only for a delivery or ride that is still in progress.
+    if (CLOSED_STATUSES.includes(contextDoc?.status)) {
+      return res.status(400).json({
+        success: false,
+        code: "CALL_NOT_ALLOWED",
+        message:
+          contextType === "ride"
+            ? "This ride has ended, so calling is no longer available."
+            : "This delivery has ended, so calling is no longer available.",
+      });
+    }
+
+    // A call nobody answered within a minute is over; don't let it block new calls.
+    await VoiceCall.updateMany(
+      {
+        [`${contextType}Id`]: contextId,
+        status: { $in: ["initiated", "ringing"] },
+        createdAt: { $lt: new Date(Date.now() - UNANSWERED_CALL_MS) },
+      },
+      { $set: { status: "missed", endedAt: new Date() } }
+    );
 
     const existingCall = await VoiceCall.findOne({
       [`${contextType}Id`]: contextId,

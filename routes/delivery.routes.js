@@ -1,4 +1,5 @@
  import express from 'express';
+import { getMyDeliveryStats } from '../controllers/customerStats.controller.js';
 import {
   createDeliveryRequest,
   getNearbyDrivers, 
@@ -122,6 +123,7 @@ router.get('/nearby-drivers', protect, authorize('customer'), getNearbyDrivers);
  *         description: Customer deliveries
  */
 router.get('/my', protect, authorize('customer'), getMyDeliveries);
+router.get('/my/stats', protect, authorize('customer'), getMyDeliveryStats);
 router.get('/customer/active', protect, authorize('customer'), getCustomerActiveDelivery);
 
 /**

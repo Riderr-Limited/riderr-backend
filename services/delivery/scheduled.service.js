@@ -12,13 +12,18 @@
 //      runs releaseDueScheduled: a claimed delivery is assigned to its rider;
 //      an unclaimed one goes out to riders normally (waves). If the rider who
 //      claimed it can't take it then, it goes out normally and they're told.
+//   5. Once paid, a new scheduled delivery is announced (push + socket) to
+//      riders near the pickup (announceNewScheduled, run by the dispatch job),
+//      and the app shows a badge with how many are open (scheduledSummary).
 import mongoose from "mongoose";
 import Delivery from "../../models/delivery.models.js";
 import Driver from "../../models/riders.models.js";
+import User from "../../models/user.models.js";
 import Payment from "../../models/payments.models.js";
 import { sendNotification } from "../../utils/notification.js";
 import { distanceKm } from "../rider/common.js";
-import { workBlock } from "../payments/commission.service.js";
+import { workBlock, payableRiderFilter, companyApprovedFilter } from "../payments/commission.service.js";
+import { findCompanyAdminUser } from "../../utils/companyUser.js";
 import { getActiveJobs, jobCapacityProblem } from "../rider/activeJob.service.js";
 
 export const scheduleConfig = () => ({
@@ -27,6 +32,35 @@ export const scheduleConfig = () => ({
   releaseMinutes: Number(process.env.SCHEDULE_RELEASE_MINUTES || 30),
   maxClaimsPerRider: Number(process.env.SCHEDULE_MAX_CLAIMS_PER_RIDER || 5),
   marketplaceRadiusKm: Number(process.env.SCHEDULE_MARKETPLACE_RADIUS_KM || 15),
+  // Most riders told about one new scheduled delivery (nearest first).
+  announceMaxRiders: Number(process.env.SCHEDULE_ANNOUNCE_MAX_RIDERS || 50),
+});
+
+/** "Mon 15 Dec, 2:30 pm" in Nigeria time, for notification text. */
+export const lagosWhen = (date) =>
+  date
+    ? new Date(date).toLocaleString("en-NG", {
+        weekday: "short", day: "numeric", month: "short", hour: "numeric", minute: "2-digit", timeZone: "Africa/Lagos",
+      })
+    : "";
+
+const coordsOf = (driver) => {
+  const c = driver?.location?.coordinates;
+  if (Array.isArray(c) && c.length === 2 && (c[0] || c[1])) return { lat: c[1], lng: c[0] };
+  if (driver?.currentLocation?.lat != null && driver?.currentLocation?.lng != null) {
+    return { lat: driver.currentLocation.lat, lng: driver.currentLocation.lng };
+  }
+  return null;
+};
+
+/** Open marketplace query: paid, scheduled, unclaimed, still in the future. */
+const openScheduledQuery = (driverId, now = new Date()) => ({
+  status: "created",
+  "schedule.hold": true,
+  "schedule.claimedBy": null,
+  "payment.status": "paid",
+  "schedule.scheduledFor": { $gt: now },
+  ...(driverId ? { "rejectedByDrivers.driverId": { $ne: driverId } } : {}),
 });
 
 export class ScheduleError extends Error {
@@ -80,14 +114,7 @@ export const listMarketplace = async (driver, { lat, lng, radiusKm } = {}) => {
     : driver.currentLocation?.lat ? { lat: driver.currentLocation.lat, lng: driver.currentLocation.lng } : null;
   if (!here) throw new ScheduleError("Send your location as lat and lng", 400, "LOCATION_REQUIRED");
   const radius = Math.min(50, Math.max(1, Number(radiusKm) || scheduleConfig().marketplaceRadiusKm));
-  const rows = await Delivery.find({
-    status: "created",
-    "schedule.hold": true,
-    "schedule.claimedBy": null,
-    "payment.status": "paid",
-    "schedule.scheduledFor": { $gt: new Date() },
-    "rejectedByDrivers.driverId": { $ne: driver._id },
-  })
+  const rows = await Delivery.find(openScheduledQuery(driver._id))
     .select("referenceId schedule pickup dropoff itemDetails fare estimatedDistanceKm")
     .sort({ "schedule.scheduledFor": 1 })
     .limit(300)
@@ -141,13 +168,27 @@ export const claimScheduled = async (driver, deliveryId) => {
     throw new ScheduleError("This delivery can no longer be booked", 400, "NOT_CLAIMABLE");
   }
   const user = await Driver.findById(driver._id).populate("userId", "name").lean();
+  const at = lagosWhen(claimed.schedule.scheduledFor);
   await sendNotification({
     userId: claimed.customerId,
     type: "delivery",
     title: "Rider booked",
-    message: `${user?.userId?.name || "A rider"} will pick up your scheduled delivery ${claimed.referenceId} at ${claimed.schedule.scheduledFor.toISOString()}.`,
+    message: `${user?.userId?.name || "A rider"} will pick up your scheduled delivery ${claimed.referenceId} on ${at}.`,
     data: { type: "scheduled_claimed", deliveryId: claimed._id },
   }).catch(() => {});
+  // A receipt for the rider, so the booking is in their notifications too.
+  if (user?.userId?._id) {
+    await sendNotification({
+      userId: user.userId._id,
+      type: "delivery",
+      title: "Scheduled delivery booked",
+      message: `You booked ${claimed.referenceId} for ${at}. We'll assign it to you ${scheduleConfig().releaseMinutes} minutes before pickup.`,
+      data: { type: "scheduled_booked", deliveryId: claimed._id, scheduledFor: claimed.schedule.scheduledFor },
+    }).catch(() => {});
+  }
+  await notifyRiderOwner(user, "Scheduled delivery booked", `${user?.userId?.name || "A rider"} booked scheduled delivery ${claimed.referenceId} for ${at}.`, {
+    type: "scheduled_claimed", deliveryId: claimed._id, driverId: driver._id,
+  });
   return { deliveryId: claimed._id, scheduledFor: claimed.schedule.scheduledFor, releaseAt: claimed.schedule.releaseAt };
 };
 
@@ -162,6 +203,10 @@ export const unclaimScheduled = async (driver, deliveryId, reason) => {
     { new: true }
   );
   if (!d) throw new ScheduleError("You don't have this delivery booked", 404, "NOT_CLAIMED");
+  const owner = await Driver.findById(driver._id).populate("userId", "name").lean();
+  await notifyRiderOwner(owner, "Scheduled delivery dropped", `${owner?.userId?.name || "A rider"} dropped scheduled delivery ${d.referenceId}${reason ? ` (${String(reason).slice(0, 120)})` : ""}. It's back in the marketplace.`, {
+    type: "scheduled_unclaimed", deliveryId: d._id, driverId: driver._id,
+  });
   await sendNotification({
     userId: d.customerId,
     type: "delivery",
@@ -222,7 +267,7 @@ export const releaseDueScheduled = async ({ startDispatch, io, now = new Date() 
         { deliveryId: d._id, status: "successful", "metadata.payoutStatus": { $nin: ["processing", "paid", "available"] } },
         { $set: { driverId: rider._id, companyId: rider.companyId?._id || rider.companyId || null } }
       );
-      await sendNotification({ userId: rider.userId._id, type: "delivery", title: "Scheduled delivery starting", message: `Head to the pickup for ${d.referenceId}: it's due at ${d.schedule.scheduledFor.toISOString()}.`, data: { type: "scheduled_assigned", deliveryId: d._id } }).catch(() => {});
+      await sendNotification({ userId: rider.userId._id, type: "delivery", title: "Scheduled delivery starting", message: `Head to the pickup for ${d.referenceId}: it's due at ${lagosWhen(d.schedule.scheduledFor)}.`, data: { type: "scheduled_assigned", deliveryId: d._id } }).catch(() => {});
       await sendNotification({ userId: d.customerId, type: "delivery", title: "Your rider is on the way", message: `${rider.userId?.name || "Your rider"} is heading to the pickup for ${d.referenceId}.`, data: { type: "scheduled_assigned", deliveryId: d._id } }).catch(() => {});
       assigned++;
       continue;
@@ -241,6 +286,137 @@ export const releaseDueScheduled = async ({ startDispatch, io, now = new Date() 
     dispatched++;
   }
   return { assigned, dispatched };
+};
+
+/**
+ * Who answers for a rider: their company admin, or (for individual riders)
+ * Riderr's admins. `driver` needs companyId (raw or populated).
+ */
+export const notifyRiderOwner = async (driver, title, message, data = {}) => {
+  try {
+    const companyId = driver?.companyId?._id || driver?.companyId;
+    const recipients = companyId
+      ? [await findCompanyAdminUser(companyId)].filter(Boolean)
+      : await User.find({ role: "admin", isActive: true }).select("_id").lean();
+    await Promise.all(recipients.map((u) =>
+      sendNotification({
+        userId: u._id,
+        type: companyId ? "company" : "delivery",
+        title,
+        message,
+        data: { ...data, riderType: companyId ? "company" : "individual" },
+      })
+    ));
+  } catch (e) {
+    console.error("notifyRiderOwner failed:", e.message);
+  }
+};
+
+/** Riders who may book a scheduled delivery (online or not). */
+const bookableRiderQuery = () => ({
+  isActive: true,
+  isSuspended: { $ne: true },
+  approvalStatus: { $ne: "rejected" },
+  $and: [
+    { $or: [{ onboardingType: { $ne: "individual" } }, { "kyc.status": "approved" }] },
+    payableRiderFilter(),
+    companyApprovedFilter(),
+    {
+      $or: [
+        { "location.coordinates": { $exists: true, $ne: [0, 0] } },
+        { "currentLocation.lat": { $exists: true } },
+      ],
+    },
+  ],
+});
+
+/**
+ * Background job: tell riders near the pickup about scheduled deliveries
+ * that have just been paid (each one once). Returns how many were announced.
+ */
+export const announceNewScheduled = async ({ io, now = new Date() } = {}) => {
+  const cfg = scheduleConfig();
+  const fresh = await Delivery.find({
+    ...openScheduledQuery(null, now),
+    "schedule.announcedAt": null,
+    "schedule.releaseAt": { $gt: now },
+  })
+    .select("_id")
+    .limit(20)
+    .lean();
+  if (!fresh.length) return 0;
+
+  let riders = null; // loaded once per tick, only when there is something to announce
+  let announced = 0;
+  for (const { _id } of fresh) {
+    // Mark first so two servers never announce the same delivery twice.
+    const d = await Delivery.findOneAndUpdate(
+      { _id, "schedule.announcedAt": null },
+      { $set: { "schedule.announcedAt": now } },
+      { new: true }
+    )
+      .select("referenceId schedule pickup dropoff itemDetails fare estimatedDistanceKm rejectedByDrivers")
+      .lean();
+    if (!d || d.pickup?.lat == null) continue;
+
+    if (!riders) {
+      riders = await Driver.find(bookableRiderQuery()).select("userId location currentLocation").lean();
+    }
+    const rejected = new Set((d.rejectedByDrivers || []).map((r) => String(r.driverId)));
+    const near = riders
+      .filter((r) => r.userId && !rejected.has(String(r._id)))
+      .map((r) => {
+        const c = coordsOf(r);
+        return c ? { r, km: distanceKm(c.lat, c.lng, d.pickup.lat, d.pickup.lng) } : null;
+      })
+      .filter((x) => x && x.km <= cfg.marketplaceRadiusKm)
+      .sort((a, b) => a.km - b.km)
+      .slice(0, cfg.announceMaxRiders);
+
+    const at = lagosWhen(d.schedule.scheduledFor);
+    const fare = d.fare?.totalFare ? ` · ₦${Number(d.fare.totalFare).toLocaleString()}` : "";
+    await Promise.all(near.map(({ r, km }) => {
+      const away = Math.round(km * 10) / 10;
+      io?.to(`user_${r.userId}`).emit("delivery:scheduled_available", { ...marketplaceView(d), distanceFromYouKm: away });
+      return sendNotification({
+        userId: r.userId,
+        type: "delivery",
+        title: "New scheduled delivery",
+        message: `Pickup ${away}km from you on ${at}${fare}. Book it before another rider does.`,
+        data: { type: "scheduled_available", deliveryId: d._id, scheduledFor: d.schedule.scheduledFor },
+      }).catch(() => null);
+    }));
+    announced++;
+  }
+  return announced;
+};
+
+/**
+ * For the app's badge: open scheduled deliveries near the rider, and the
+ * rider's own upcoming bookings. lat/lng are optional (falls back to the
+ * rider's last known location; with none, openCount is null).
+ */
+export const scheduledSummary = async (driver, { lat, lng, radiusKm } = {}) => {
+  const given = lat !== undefined && lng !== undefined && Number.isFinite(Number(lat)) && Number.isFinite(Number(lng));
+  const here = given ? { lat: Number(lat), lng: Number(lng) } : coordsOf(driver);
+  const radius = Math.min(50, Math.max(1, Number(radiusKm) || scheduleConfig().marketplaceRadiusKm));
+
+  const [open, mine] = await Promise.all([
+    here ? Delivery.find(openScheduledQuery(driver._id)).select("pickup.lat pickup.lng").limit(300).lean() : null,
+    Delivery.find({ "schedule.claimedBy": driver._id, "schedule.hold": true, status: "created" })
+      .select("referenceId schedule.scheduledFor")
+      .sort({ "schedule.scheduledFor": 1 })
+      .lean(),
+  ]);
+  const openCount = open
+    ? open.filter((d) => d.pickup?.lat != null && distanceKm(here.lat, here.lng, d.pickup.lat, d.pickup.lng) <= radius).length
+    : null;
+  return {
+    openCount,
+    mineCount: mine.length,
+    nextBooked: mine[0] ? { deliveryId: mine[0]._id, referenceId: mine[0].referenceId, scheduledFor: mine[0].schedule.scheduledFor } : null,
+    radiusKm: radius,
+  };
 };
 
 export const isObjectId = (id) => mongoose.Types.ObjectId.isValid(String(id));

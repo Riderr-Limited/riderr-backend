@@ -16,7 +16,7 @@ import { findCompanyAdminUser } from "../utils/companyUser.js";
 import { markRefundPending, pendingRefundMessage } from "../services/payments/refund.service.js";
 import { getActiveJob, getActiveJobs, activeJobBlock, riderBusyBlock, capacityBlock, stackingContext, jobCapacityProblem } from "../services/rider/activeJob.service.js";
 import { verifyHandover, handoverErrorResponse, newHandoverCodes, getHandoverCodes } from "../services/delivery/handover.service.js";
-import { scheduleFromBooking, notOnHold, listMarketplace, claimScheduled, unclaimScheduled, listMyScheduled } from "../services/delivery/scheduled.service.js";
+import { scheduleFromBooking, notOnHold, listMarketplace, claimScheduled, unclaimScheduled, listMyScheduled, scheduledSummary, notifyRiderOwner } from "../services/delivery/scheduled.service.js";
 import { priceDelivery, PricingError } from "../services/delivery/pricing.service.js";
 import { openRequestsQuery, radiusFromQuery, requestRadiusKm, isPayable } from "../services/delivery/openRequests.service.js";
 
@@ -870,6 +870,14 @@ export const acceptDelivery = async (req, res) => {
       },
     });
 
+    // The rider's company admin (or, for an individual rider, Riderr's admins).
+    await notifyRiderOwner(
+      driver,
+      "Delivery accepted",
+      `${driver.userId?.name || "A rider"}${driver.companyId ? "" : " (individual rider)"} accepted delivery ${delivery.referenceId}. Pickup: ${delivery.pickup?.address || "N/A"}.`,
+      { type: "rider_accepted_delivery", deliveryId: delivery._id, referenceId: delivery.referenceId, driverId: driver._id }
+    );
+
     // Fetch updated delivery with populated details
     const updatedDelivery = await Delivery.findById(delivery._id)
       .populate("customerId", "name phone avatarUrl rating")
@@ -1430,6 +1438,25 @@ export const rejectDelivery = async (req, res) => {
     // Update driver stats
     await Driver.findByIdAndUpdate(driver._id, {
       $inc: { totalRequests: 1 }
+    });
+
+    const reasonText = reason || "No reason provided";
+    await notifyRiderOwner(
+      driver,
+      "Delivery declined",
+      `${driverUser.name || "A rider"}${driver.companyId ? "" : " (individual rider)"} declined delivery ${delivery.referenceId}. Reason: ${reasonText}.`,
+      { type: "rider_rejected_delivery", deliveryId: delivery._id, referenceId: delivery.referenceId, driverId: driver._id, reason: reasonText }
+    );
+    // A record for the rider too, so the decline shows in their notifications.
+    await sendNotification({
+      userId: driverUser._id,
+      type: "delivery",
+      subType: "delivery_rejected",
+      title: "Request declined",
+      message: `You declined ${delivery.referenceId}. It has gone to other riders.`,
+      data: { type: "delivery_rejected", deliveryId: delivery._id, reason: reasonText },
+      priority: "low",
+      sendPush: false,
     });
 
     console.log(` Rejection recorded for delivery ${deliveryId}`);
@@ -4276,3 +4303,5 @@ export const claimScheduledDelivery = scheduleHandler((driver, req) => claimSche
 export const unclaimScheduledDelivery = scheduleHandler((driver, req) => unclaimScheduled(driver, req.params.deliveryId, req.body?.reason));
 /** @route GET /api/driver/scheduled (rider) */
 export const getMyScheduledDeliveries = scheduleHandler((driver) => listMyScheduled(driver));
+/** @route GET /api/driver/scheduled/summary?lat=&lng=&radiusKm= (rider): counts for the app's badge */
+export const getScheduledSummary = scheduleHandler((driver, req) => scheduledSummary(driver, req.query));

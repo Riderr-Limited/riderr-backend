@@ -58,6 +58,8 @@ const NotificationSchema = new mongoose.Schema(
         "delivery_completed",
         "delivery_cancelled",
         "delivery_failed",
+        "delivery_rejected",
+        "scheduled_delivery",
         
         // Payment related
         "payment_success",

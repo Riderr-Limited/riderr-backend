@@ -232,6 +232,8 @@ const deliverySchema = new mongoose.Schema({
     claimedBy: { type: mongoose.Schema.Types.ObjectId, ref: "Driver", default: null },
     claimedAt: Date,
     releasedAt: Date,
+    // When nearby riders were told it's in the marketplace (announceNewScheduled).
+    announcedAt: { type: Date, default: null },
     unclaims: [{ _id: false, driverId: { type: mongoose.Schema.Types.ObjectId, ref: "Driver" }, at: Date, reason: String }],
   },
 

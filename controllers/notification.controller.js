@@ -9,8 +9,11 @@ import { getUnreadCount } from "../utils/notification.js";
  */
 export const getNotifications = async (req, res) => {
   try {
-    const { page = 1, limit = 20, unreadOnly, type, priority } = req.query;
-    const skip = (parseInt(page) - 1) * parseInt(limit);
+    const { unreadOnly, type, priority } = req.query;
+    // Clamp paging so one request can't pull a whole inbox.
+    const page = Math.max(1, parseInt(req.query.page) || 1);
+    const limit = Math.min(50, Math.max(1, parseInt(req.query.limit) || 20));
+    const skip = (page - 1) * limit;
 
     const query = { userId: req.user._id };
     if (unreadOnly === "true") query.read = false;
@@ -21,7 +24,9 @@ export const getNotifications = async (req, res) => {
       Notification.find(query)
         .sort({ createdAt: -1 })
         .skip(skip)
-        .limit(parseInt(limit))
+        .limit(limit)
+        // Delivery bookkeeping and device metadata are internal.
+        .select("-deliveryMethods -metadata -__v")
         .lean(),
       Notification.countDocuments(query),
       getUnreadCount(req.user._id),
@@ -33,11 +38,11 @@ export const getNotifications = async (req, res) => {
       pagination: {
         total,
         unreadCount,
-        page: parseInt(page),
-        limit: parseInt(limit),
-        pages: Math.ceil(total / parseInt(limit)),
-        hasNextPage: parseInt(page) * parseInt(limit) < total,
-        hasPrevPage: parseInt(page) > 1,
+        page,
+        limit,
+        pages: Math.ceil(total / limit),
+        hasNextPage: page * limit < total,
+        hasPrevPage: page > 1,
       },
     });
   } catch (error) {

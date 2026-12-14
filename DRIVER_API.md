@@ -553,6 +553,7 @@ Customers can book a delivery for later (30 minutes to 7 days ahead). Paid sched
 | `POST /deliveries/:deliveryId/claim` | Book it. The customer is told a rider is booked |
 | `POST /deliveries/:deliveryId/unclaim { "reason" }` | Drop it (before its release time). It goes back to the marketplace and the customer is told |
 | `GET /driver/scheduled` | The rider's booked scheduled deliveries, with `releaseAt` |
+| `GET /driver/scheduled/summary?lat=&lng=` | Counts for the app's badge: `{ openCount, mineCount, nextBooked, radiusKm }`. `openCount` is unclaimed marketplace jobs within 15 km (from `lat`/`lng`, else the rider's last location; `null` if there is none) |
 
 Marketplace item:
 ```json
@@ -564,6 +565,9 @@ Marketplace item:
 - **Release:** 30 minutes before the pickup time the delivery is **assigned to the rider who claimed it** (they get a push: "Scheduled delivery starting"), and it then works like any delivery. If that rider can't take it then (offline, full, too far), or nobody claimed it, it goes out to nearby riders as normal.
 - **A claim doesn't use one of the 3 job slots** until it's released.
 - **Limits:** up to 5 claims per rider (`CLAIM_LIMIT_REACHED`).
+- **New ones are announced:** once a scheduled delivery is paid, riders within 15 km of the pickup (online or not; up to 50, nearest first; KYC-cleared) get a push "New scheduled delivery" with `data.type: "scheduled_available"`, plus the socket event `delivery:scheduled_available` (a marketplace item with `distanceFromYouKm`). Each delivery is announced once. Refresh the badge on either. Env: `SCHEDULE_MARKETPLACE_RADIUS_KM`, `SCHEDULE_ANNOUNCE_MAX_RIDERS`.
+- **Other rider notifications:** `scheduled_booked` (receipt after a claim), `scheduled_assigned` (released to you), `scheduled_released` (given to someone else). Declining a normal request saves a `delivery_rejected` notification in the rider's list (no push).
+- **Who else is told:** when a rider accepts or declines a request, or books or drops a scheduled one, their company admin is notified (`data.type`: `rider_accepted_delivery`, `rider_rejected_delivery`, `scheduled_claimed`, `scheduled_unclaimed`). For **individual riders** (no company), Riderr's admins get it instead, with `data.riderType: "individual"`.
 - **Errors:** `ALREADY_CLAIMED` (409, someone else booked it), `NOT_CLAIMABLE` (no longer in the marketplace), `NOT_CLAIMED` (unclaim of a delivery that isn't yours), `SCHEDULED_USE_CLAIM` (normal accept on a scheduled delivery).
 
 ### Rider cancels: `POST /deliveries/:deliveryId/cancel { "reason": "Bike broke down" }`

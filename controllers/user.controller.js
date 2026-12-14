@@ -612,6 +612,30 @@ export const deleteNotification = async (req, res) => {
   }
 };
 
+// Per-category switches the app can change (see User.notificationSettings).
+// sendNotification() in utils/notification.js honours them for pushes.
+const NOTIFICATION_SETTING_KEYS = [
+  "pushEnabled",
+  "emailEnabled",
+  "smsEnabled",
+  "deliveryUpdates",
+  "paymentAlerts",
+  "promotions",
+];
+// Older app builds send { notifications: { push, email, sms } }.
+const LEGACY_NOTIFICATION_KEYS = { push: "pushEnabled", email: "emailEnabled", sms: "smsEnabled" };
+const LANGUAGES = ["en", "yo", "ig", "ha"];
+
+const preferencesPayload = (user) => {
+  const ns = user.notificationSettings || {};
+  return {
+    preferences: { language: user.preferences?.language || "en" },
+    notificationSettings: Object.fromEntries(NOTIFICATION_SETTING_KEYS.map((k) => [k, ns[k]])),
+    // Kept for older app builds that read { notifications: { push, email, sms } }.
+    notifications: { push: ns.pushEnabled !== false, email: ns.emailEnabled !== false, sms: !!ns.smsEnabled },
+  };
+};
+
 /**
  * @desc    Get user preferences
  * @route   GET /api/users/preferences
@@ -619,7 +643,7 @@ export const deleteNotification = async (req, res) => {
  */
 export const getUserPreferences = async (req, res) => {
   try {
-    const user = await User.findById(req.user._id).select('preferences notifications settings');
+    const user = await User.findById(req.user._id).select("preferences notificationSettings").lean();
 
     if (!user) {
       return res.status(404).json({
@@ -628,15 +652,7 @@ export const getUserPreferences = async (req, res) => {
       });
     }
 
-    res.status(200).json({
-      success: true,
-      data: {
-        preferences: user.preferences || {},
-        notifications: user.notifications || {},
-        settings: user.settings || {}
-      }
-    });
-
+    res.status(200).json({ success: true, data: preferencesPayload(user) });
   } catch (error) {
     console.error("Get user preferences error:", error);
     res.status(500).json({
@@ -650,17 +666,35 @@ export const getUserPreferences = async (req, res) => {
  * @desc    Update user preferences
  * @route   PUT /api/users/preferences
  * @access  Private
+ * @body    { notificationSettings?: { pushEnabled, deliveryUpdates, ... },
+ *            preferences?: { language }, notifications?: { push, email, sms } (legacy) }
  */
 export const updateUserPreferences = async (req, res) => {
   try {
-    const userId = req.user._id;
-    const { preferences, notifications, settings } = req.body;
-
+    const { preferences, notificationSettings, notifications } = req.body || {};
     const updates = {};
-    
-    if (preferences !== undefined) updates.preferences = preferences;
-    if (notifications !== undefined) updates.notifications = notifications;
-    if (settings !== undefined) updates.settings = settings;
+
+    // Only known boolean switches are written; anything else is ignored.
+    if (notificationSettings && typeof notificationSettings === "object") {
+      for (const key of NOTIFICATION_SETTING_KEYS) {
+        if (typeof notificationSettings[key] === "boolean") {
+          updates[`notificationSettings.${key}`] = notificationSettings[key];
+        }
+      }
+    }
+    if (notifications && typeof notifications === "object") {
+      for (const [legacy, key] of Object.entries(LEGACY_NOTIFICATION_KEYS)) {
+        if (typeof notifications[legacy] === "boolean") {
+          updates[`notificationSettings.${key}`] = notifications[legacy];
+        }
+      }
+    }
+    if (preferences?.language !== undefined) {
+      if (!LANGUAGES.includes(preferences.language)) {
+        return res.status(400).json({ success: false, message: `language must be one of: ${LANGUAGES.join(", ")}` });
+      }
+      updates["preferences.language"] = preferences.language;
+    }
 
     if (Object.keys(updates).length === 0) {
       return res.status(400).json({
@@ -670,21 +704,20 @@ export const updateUserPreferences = async (req, res) => {
     }
 
     const updatedUser = await User.findByIdAndUpdate(
-      userId,
+      req.user._id,
       { $set: updates },
       { new: true }
-    ).select('preferences notifications settings');
+    ).select("preferences notificationSettings").lean();
+
+    if (!updatedUser) {
+      return res.status(404).json({ success: false, message: "User not found" });
+    }
 
     res.status(200).json({
       success: true,
       message: "Preferences updated successfully",
-      data: {
-        preferences: updatedUser.preferences,
-        notifications: updatedUser.notifications,
-        settings: updatedUser.settings
-      }
+      data: preferencesPayload(updatedUser),
     });
-
   } catch (error) {
     console.error("Update user preferences error:", error);
     res.status(500).json({
