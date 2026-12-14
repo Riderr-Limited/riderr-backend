@@ -25,7 +25,12 @@ export const apiKeyAuth = async (req, res, next) => {
     const mode = m[1];
     const partner = await Partner.findOne({ [`keys.${mode}.hash`]: hashKey(key) });
     if (!partner) {
-      return res.status(401).json({ success: false, code: "INVALID_API_KEY", message: "This API key is not valid (it may have been replaced)" });
+      // Say why, without revealing anything about other merchants' keys.
+      const samePrefix = await Partner.exists({ [`keys.${mode}.prefix`]: key.slice(0, 12) });
+      const reason = samePrefix
+        ? "This key doesn't match exactly: part of it was lost or changed when copying. Copy the full key again (no spaces), or create a new one in the portal."
+        : "This API key is not valid. It was probably replaced: each 'Create key' / 'Roll key' in the portal (and each run of the demo-merchant script) makes a new key, and the old one stops working at once. Use the newest key (it's shown only once), or create a new one.";
+      return res.status(401).json({ success: false, code: "INVALID_API_KEY", message: reason });
     }
 
     const block = partner.modeBlock(mode);
