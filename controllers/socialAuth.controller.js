@@ -7,6 +7,7 @@ import {
   verifyAppleIdToken,
   exchangeAppleAuthorizationCode,
 } from "../services/socialAuth.service.js";
+import { resolveReferralCode } from "../utils/referral.js";
 
 /**
  * ============================================================================
@@ -308,12 +309,12 @@ export const appleAuth = async (req, res) => {
  * @desc    Add the details a Google/Apple sign-up doesn't provide (phone, and
  *          optionally a corrected name). Also usable by anyone to set them.
  * @route   POST /api/auth/complete-profile
- * @body    { phone, name? }
+ * @body    { phone, name?, referralCode? }
  * @access  Private
  */
 export const completeProfile = async (req, res) => {
   try {
-    const { phone, name } = req.body || {};
+    const { phone, name, referralCode } = req.body || {};
     const user = await User.findById(req.user._id);
     if (!user) return fail(res, 404, "USER_NOT_FOUND", "User not found");
 
@@ -347,6 +348,20 @@ export const completeProfile = async (req, res) => {
         );
       }
       user.phone = normalized;
+    }
+
+    // An invite code from the link they came in on. Only for a new customer
+    // not yet linked to anyone; a bad code never blocks finishing sign-up.
+    if (
+      referralCode &&
+      user.role === "customer" &&
+      !user.metadata?.referredBy &&
+      Date.now() - new Date(user.createdAt).getTime() < 7 * 24 * 3600 * 1000
+    ) {
+      const owner = await resolveReferralCode(referralCode).catch(() => null);
+      if (owner && String(owner.userId) !== String(user._id)) {
+        user.set("metadata.referredBy", owner.userId);
+      }
     }
 
     try {

@@ -13,6 +13,7 @@ import partnerDeliveryRoutes from "./routes/partnerDelivery.routes.js";
 import partnerAdminRoutes from "./routes/partnerAdmin.routes.js";
 import merchantPortalRoutes from "./routes/merchantPortal.routes.js";
 import whatsappRoutes from "./routes/whatsapp.routes.js";
+import inviteRoutes from "./routes/invite.routes.js";
 
 const app = express();
 
@@ -212,6 +213,9 @@ app.use("/api", apiRoutes);
 app.use("/api/drivers", newDriverRoutes);
 app.use("/api/deliveries", newDeliveryRoutes);
 app.use("/api/test", testRoutes); // Email testing routes
+
+// Invite links (/r/:code) and the app-link files phones check (/.well-known/*).
+app.use(inviteRoutes);
 
 /**
  * Root Route

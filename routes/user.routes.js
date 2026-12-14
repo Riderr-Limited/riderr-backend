@@ -29,6 +29,7 @@ import {
   deleteOwnAccount
 } from "../controllers/user.controller.js";
 import  authenticate  from "../middlewares/authenticate.js";
+import { getMyReferral } from "../controllers/referral.controller.js";
 import { validateUpdateProfile, validateCreateDriver } from "../middlewares/validation.middleware.js";
 import { validateObjectIds } from "../middlewares/validateObjectIds.js";
 
@@ -206,6 +207,18 @@ router.delete("/notifications/:notificationId", deleteNotification);
  *         description: Activity log
  */
 router.get("/activity", getUserActivity);
+
+/**
+ * @swagger
+ * /users/referral:
+ *   get:
+ *     tags: [Users]
+ *     summary: The customer's referral code and invite link (riders use /driver/referral)
+ *     responses:
+ *       200:
+ *         description: "{ code, shareUrl, shareMessage, friendsJoined }"
+ */
+router.get("/referral", getMyReferral);
 
 /**
  * @swagger

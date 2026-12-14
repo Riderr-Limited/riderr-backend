@@ -21,6 +21,7 @@ import { reserveCommission, releaseCommission, allocateRecovered } from "../paym
 import { sendNotification } from "../../utils/notification.js";
 import { completedJobs, inZone, inWindow, lagosParts, lagosDayStart, lagosWeekStart, addDays, parseHHMM } from "./common.js";
 import { RiderError } from "./schedule.service.js";
+import { inviteUrl } from "../../utils/referral.js";
 
 export const MIN_WITHDRAWAL = () => Number(process.env.RIDER_REWARD_MIN_WITHDRAWAL || 500);
 const MAX_AMOUNT = 1000000;
@@ -469,9 +470,11 @@ export const getReferralInfo = async (driver) => {
     Incentive.findOne({ type: "referral", active: true, startsAt: { $lte: new Date() }, $or: [{ endsAt: null }, { endsAt: { $gt: new Date() } }] })
       .select("reward referralJobsRequired title endsAt").lean(),
   ]);
+  const shareUrl = inviteUrl(code);
   return {
     code,
-    shareMessage: `Ride with Riderr and earn on your own schedule. Sign up as a rider with my code ${code}.`,
+    shareUrl,
+    shareMessage: `Ride with Riderr and earn on your own schedule. Sign up as a rider with my code ${code}: ${shareUrl}`,
     ridersReferred: referred,
     rewardsEarned: rewards[0]?.total || 0,
     rewardedReferrals: rewards[0]?.count || 0,

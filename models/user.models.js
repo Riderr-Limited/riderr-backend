@@ -309,6 +309,8 @@ UserSchema.index({ isVerified: 1, isActive: 1 });
 UserSchema.index({ companyId: 1, role: 1 });
 UserSchema.index({ driverId: 1 });
 UserSchema.index({ 'metadata.referralCode': 1 }, { sparse: true });
+// Counting who a customer invited (GET /users/referral).
+UserSchema.index({ 'metadata.referredBy': 1 }, { sparse: true });
 
 // ========== VIRTUAL FIELDS ==========
 UserSchema.virtual('isLocked').get(function() {

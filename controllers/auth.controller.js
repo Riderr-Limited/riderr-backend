@@ -6,6 +6,7 @@ import jwt from "jsonwebtoken";
 import mongoose from "mongoose";
 import { validationResult } from "express-validator";
 import { findReferrer } from "../services/rider/incentives.service.js";
+import { resolveReferralCode } from "../utils/referral.js";
 import { normalizePlate, plateInUse } from "../services/kyc/plate.service.js";
 import { 
   generateOTP, 
@@ -105,6 +106,23 @@ export const signUp = async (req, res) => {
   if (requestedRole && !["customer", "company_admin", "driver"].includes(requestedRole)) {
     return res.status(403).json({ success: false, code: "ROLE_NOT_ALLOWED", message: "That account type can't be created here" });
   }
+
+  // Optional invite code for customers (a customer's or a rider's code).
+  // Checked before anything is written so a typo can be fixed and resent.
+  let referredBy = null;
+  if (req.body?.referralCode && (!requestedRole || requestedRole === "customer")) {
+    const owner = await resolveReferralCode(req.body.referralCode).catch(() => null);
+    if (!owner) {
+      return res.status(400).json({
+        success: false,
+        code: "INVALID_REFERRAL_CODE",
+        field: "referralCode",
+        message: "That referral code isn't valid. Check it, or sign up without one.",
+      });
+    }
+    referredBy = owner.userId;
+  }
+
   const session = await mongoose.startSession();
 
   let newUser;
@@ -260,6 +278,7 @@ export const signUp = async (req, res) => {
               password: hashedPassword,
               phone,
               role: role || "customer",
+              ...(referredBy ? { metadata: { referredBy } } : {}),
               emailVerificationToken: emailCode,
               emailVerificationExpires: emailExpiry,
               isActive: true,
