@@ -97,24 +97,7 @@ const PartnerSchema = new mongoose.Schema(
 
     pickupLocations: [PickupLocationSchema],
 
-    // How Riderr is paid for live orders: the shopper's payment is split on
-    // the merchant's own gateway and Riderr's fee goes to Riderr's subaccount
-    // (services/partner/settlement.service.js).
-    settlement: {
-      gateway: { type: String, enum: ["paystack", "flutterwave", null], default: null },
-      secretKeyEnc: { type: String, default: null, select: false }, // utils/secretBox.js
-      keyLast4: { type: String, default: null },
-      keyMode: { type: String, enum: ["live", "test", null], default: null },
-      subaccountCode: { type: String, default: null }, // Riderr's subaccount on the merchant's gateway
-      subaccountCreatedByRiderr: { type: Boolean, default: false },
-      connectedAt: { type: Date, default: null },
-      lastError: { type: String, default: null },
-    },
-
     billing: {
-      // Live orders without a gateway split are billed to the merchant (the
-      // ledger) only if Riderr allows it; otherwise they are refused.
-      allowBilled: { type: Boolean, default: false },
       // New live orders are refused once what the merchant owes (plus the fees
       // of its live orders still in progress) would go past this. 0 = no limit.
       creditLimit: { type: Number, default: 0, min: 0 },
@@ -183,27 +166,10 @@ PartnerSchema.methods.toPortalJSON = function () {
       live: { url: this.webhooks?.live?.url || null, hasSecret: !!this.webhooks?.live?.secretCreatedAt },
     },
     pickupLocations: this.activePickupLocations().map(pickupLocationView),
-    settlement: settlementView(this),
-    allowBilled: !!this.billing?.allowBilled,
     creditLimit: this.billing?.creditLimit || 0,
     createdAt: this.createdAt,
   };
 };
-
-/** The merchant's gateway connection, without the key. */
-export function settlementView(p) {
-  const s = p.settlement || {};
-  return {
-    connected: !!(s.gateway && s.subaccountCode),
-    gateway: s.gateway || null,
-    keyLast4: s.keyLast4 || null,
-    keyMode: s.keyMode || null,
-    subaccountCode: s.subaccountCode || null,
-    subaccountCreatedByRiderr: !!s.subaccountCreatedByRiderr,
-    connectedAt: s.connectedAt || null,
-    lastError: s.lastError || null,
-  };
-}
 
 export const pickupLocationView = (l) => ({
   id: l._id,

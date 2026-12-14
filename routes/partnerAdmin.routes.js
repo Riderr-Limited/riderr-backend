@@ -15,11 +15,6 @@ import {
   suspendPartner,
   activatePartner,
   setCreditLimit,
-  setBilling,
-  getSettlements,
-  getSettlementsSummary,
-  postReconcile,
-  patchSettlement,
   getPartnerLedger,
   addSettlement,
   addAdjustment,
@@ -35,17 +30,12 @@ router.use(authenticate, adminOnly);
 
 router.get("/", listPartners);
 router.get("/billing/summary", getBillingOverview);
-router.get("/settlements", getSettlements);
-router.get("/settlements/summary", getSettlementsSummary);
-router.post("/settlements/reconcile", postReconcile);
-router.patch("/settlements/:settlementId", patchSettlement);
 router.get("/:partnerId", getPartner);
 router.patch("/:partnerId/approve", approvePartner);
 router.patch("/:partnerId/reject", rejectPartner);
 router.patch("/:partnerId/suspend", suspendPartner);
 router.patch("/:partnerId/activate", activatePartner);
 router.patch("/:partnerId/credit-limit", setCreditLimit);
-router.patch("/:partnerId/billing", setBilling);
 router.get("/:partnerId/ledger", getPartnerLedger);
 router.post("/:partnerId/settlements", addSettlement);
 router.post("/:partnerId/adjustments", addAdjustment);
