@@ -14,7 +14,7 @@ import { createQuote } from "../services/partner/quote.service.js";
 import { listOrders, getOrder, getOrderCodes, cancelOrder } from "../services/partner/order.service.js";
 import { getBillingSummary, listEntries } from "../services/partner/ledger.service.js";
 import {
-  settlementInfo, connectGateway, disconnectGateway, checkPayment, listSettlementRecords,
+  settlementInfo, saveSettlement, removeSettlement, listSettlementRecords,
 } from "../services/partner/settlement.service.js";
 import { checkWebhookUrl, sendTestPing, listEvents, resendEvent } from "../services/partner/webhook.service.js";
 import {
@@ -358,22 +358,17 @@ export const getSettlement = async (req, res) => {
   ok(res, settlementInfo(req.partner));
 };
 
-/** PUT /settlement { gateway, secretKey, subaccountCode? } */
+/** PUT /settlement { gateway, subaccountCode } */
 export const putSettlement = async (req, res) => {
-  ok(res, await connectGateway(req.partner, req.body || {}));
+  ok(res, await saveSettlement(req.partner, req.body || {}));
 };
 
 /** DELETE /settlement */
 export const deleteSettlement = async (req, res) => {
-  ok(res, await disconnectGateway(req.partner));
+  ok(res, await removeSettlement(req.partner));
 };
 
-/** GET /settlement/check?reference=&fee= */
-export const getSettlementCheck = async (req, res) => {
-  ok(res, await checkPayment(req.partner, req.query));
-};
-
-/** GET /settlements?status=&reference=&page= : each live delivery's fee and whether it reached Riderr. */
+/** GET /settlements?status=&reference=&from=&to=&page= : each split-paid live delivery's fee. */
 export const getSettlementRecords = async (req, res) => {
   const { records, pagination } = await listSettlementRecords(req.query, req.partner._id);
   ok(res, records, 200, { pagination });

@@ -3,14 +3,14 @@
 //   - every 5 s: bring every open live merchant order up to date (webhook
 //     events, finishing delivered orders, the merchant's balance);
 //   - every 5 s: send due webhooks, with retries;
-//   - hourly: match split delivery fees with the gateways' settlements;
+//   - hourly: remind admins of split fees not yet seen on Riderr's bank statement;
 //   - a change stream, so updates normally go out within a second.
 // All of it is safe on several servers. See services/partner/events.service.js.
 import cron from "node-cron";
 import Partner from "../models/partner.model.js";
 import { syncOpenPartnerDeliveries, watchPartnerDeliveries } from "../services/partner/events.service.js";
 import { processWebhookQueue } from "../services/partner/webhook.service.js";
-import { reconcileAll } from "../services/partner/settlement.service.js";
+import { alertOverdue } from "../services/partner/settlement.service.js";
 
 let syncing = false;
 let sending = false;
@@ -46,15 +46,14 @@ const startPartnerEventsJob = () => {
     }
   });
 
-  // Match merchants' split fees with the gateways' settlements to Riderr.
+  // Remind admins of split fees not yet matched to Riderr's bank statement.
   cron.schedule("17 * * * *", async () => {
     if (reconciling) return;
     reconciling = true;
     try {
-      const r = await reconcileAll();
-      if (r.settled || r.failed) console.log(` Merchant settlements: ${r.settled} settled, ${r.failed} merchant(s) failed`);
+      await alertOverdue();
     } catch (e) {
-      console.error(" Merchant settlement reconciliation error:", e.message);
+      console.error(" Merchant settlement reminder error:", e.message);
     } finally {
       reconciling = false;
     }

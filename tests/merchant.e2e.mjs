@@ -24,46 +24,6 @@ const check = (cond, label, extra) => {
   else { failures++; console.log("  FAIL", label, extra !== undefined ? JSON.stringify(extra).slice(0, 600) : ""); }
 };
 
-// Stand-ins for a merchant's own Paystack (/ps) and Flutterwave (/flw) accounts.
-const gw = { txs: new Map(), settlements: [], subaccountBodies: [] };
-const GOOD_KEYS = ["sk_test_goodkey123", "FLWSECK_TEST-goodkey-X"];
-const fakeGw = http.createServer((rq, rs) => {
-  let body = "";
-  rq.on("data", (c) => (body += c));
-  rq.on("end", () => {
-    rs.setHeader("Content-Type", "application/json");
-    const send = (code, obj) => { rs.statusCode = code; rs.end(JSON.stringify(obj)); };
-    const u = new URL(rq.url, "http://x");
-    const key = String(rq.headers.authorization || "").replace("Bearer ", "");
-    if (!GOOD_KEYS.includes(key)) return send(401, { status: false, message: "Invalid key" });
-    const p = u.pathname;
-    // Paystack
-    if (p === "/ps/balance") return send(200, { status: true, data: [] });
-    if (p === "/ps/subaccount" && rq.method === "POST") { gw.subaccountBodies.push(JSON.parse(body)); return send(200, { status: true, data: { subaccount_code: "ACCT_riderr1" } }); }
-    if (p.startsWith("/ps/transaction/verify/")) {
-      const t = gw.txs.get(decodeURIComponent(p.split("/").pop()));
-      if (!t) return send(400, { status: false, message: "Transaction reference not found" });
-      return send(200, { status: true, data: { id: 9001, status: t.status, reference: t.ref, amount: t.amount * 100, currency: "NGN", paid_at: new Date().toISOString(), subaccount: t.sub ? { subaccount_code: t.sub } : {}, fees_split: t.sub ? { paystack: 100, integration: (t.amount - t.share) * 100, subaccount: t.share * 100 } : null, split: {} } });
-    }
-    if (p === "/ps/settlement") return send(200, { status: true, data: gw.settlements.map((x) => ({ id: x.id, status: "success", total_amount: 100, settlement_date: new Date().toISOString() })) });
-    if (/^\/ps\/settlement\/[^/]+\/transactions$/.test(p)) {
-      const st = gw.settlements.find((x) => String(x.id) === p.split("/")[3]);
-      return send(200, { status: true, data: (st?.refs || []).map((r) => ({ reference: r, amount: 100 })) });
-    }
-    // Flutterwave
-    if (p === "/flw/balances/NGN") return send(200, { status: "success", data: {} });
-    if (p === "/flw/subaccounts" && rq.method === "POST") { gw.subaccountBodies.push(JSON.parse(body)); return send(200, { status: "success", data: { id: 77, subaccount_id: "RS_riderr2" } }); }
-    if (p === "/flw/transactions/verify_by_reference") {
-      const t = gw.txs.get(u.searchParams.get("tx_ref"));
-      if (!t) return send(400, { status: "error", message: "No transaction was found for this id" });
-      return send(200, { status: "success", data: { id: 5001, tx_ref: t.ref, status: t.status, amount: t.amount, currency: "NGN", created_at: new Date().toISOString() } });
-    }
-    send(404, { status: false, message: "not found" });
-  });
-});
-await new Promise((r) => fakeGw.listen(0, "127.0.0.1", r));
-const GW = `http://127.0.0.1:${fakeGw.address().port}`;
-
 const repl = await MongoMemoryReplSet.create({ replSet: { count: 1, storageEngine: "wiredTiger" } });
 Object.assign(process.env, {
   NODE_ENV: "test",
@@ -71,13 +31,10 @@ Object.assign(process.env, {
   JWT_REFRESH_SECRET: "test-refresh",
   MERCHANT_WEBHOOK_ALLOW_HTTP: "true",
   PLATFORM_FEE_PERCENTAGE: "10",
-  PAYSTACK_API_BASE_URL: `${GW}/ps`,
-  FLW_PARTNER_API_BASE_URL: `${GW}/flw`,
   RIDERR_SETTLEMENT_BANK_CODE: "058",
   RIDERR_SETTLEMENT_BANK_NAME: "GTBank",
   RIDERR_SETTLEMENT_ACCOUNT_NUMBER: "0123456789",
   RIDERR_SETTLEMENT_ACCOUNT_NAME: "Riderr Deliveries",
-  PARTNER_SECRETS_KEY: "test-partner-secrets-key",
 });
 
 const mongoose = req("mongoose");
@@ -364,9 +321,8 @@ check(pay.status === "failed" && (pay.refund?.status || "none") === "none", "pay
 r = await call("GET", "/admin/refunds", { token: at });
 check(r.status === 200 && !JSON.stringify(r.json).includes(String(pay._id)), "admin refund list doesn't show merchant orders");
 
-console.log("\n11. Split payments: Riderr's fee paid on the merchant's own gateway");
+console.log("\n11. Split payments: the shopper's payment pays Riderr's fee straight to Riderr");
 const { default: PartnerSettlement } = await imp("models/partnerSettlement.model.js");
-const { reconcileAll } = await imp("services/partner/settlement.service.js");
 const newQuote = async () => (await call("POST", "/partner/v1/quotes", { key: liveKey, body: { dropoff: DROPOFF } })).json.data;
 const order = (q, idem, payment) => call("POST", "/partner/v1/deliveries", { key: liveKey, body: { quoteId: q.quoteId, recipient: { name: "Chidi Okafor", phone: "08077777777" }, ...(payment ? { payment } : {}) }, headers: { "Idempotency-Key": idem } });
 r = await call("PATCH", `/admin/partners/${partner._id}/billing`, { token: at, body: { allowBilled: "yes" } });
@@ -374,117 +330,94 @@ check(r.status === 400, "allowBilled must be a boolean", r.json);
 r = await call("PATCH", `/admin/partners/${partner._id}/billing`, { token: at, body: { allowBilled: false } });
 check(r.status === 200 && r.json.data.allowBilled === false, "admin turns billing off", r.json);
 let sq = await newQuote();
-check(sq.settlement === null, "no gateway connected: quote has no split instructions", sq.settlement);
+check(sq.settlement === null, "no split set up: quote has no split instructions", sq.settlement);
 r = await order(sq, "SPL-1");
 check(r.status === 402 && r.json.code === "SETTLEMENT_NOT_SET_UP", "no split and no billing: live order refused", r.json);
 r = await call("GET", "/merchant/settlement", { token: mt });
-check(r.status === 200 && r.json.data.connected === false && r.json.data.riderrBank.accountNumber === "0123456789", "portal shows Riderr's bank and not connected", r.json);
-r = await call("PUT", "/merchant/settlement", { token: mt, body: { gateway: "stripe", secretKey: "x" } });
+check(r.status === 200 && r.json.data.connected === false && r.json.data.riderrBank.accountNumber === "0123456789" && r.json.data.riderrBank.bankName === "GTBank", "portal shows Riderr's bank details", r.json);
+r = await call("PUT", "/merchant/settlement", { token: mt, body: { gateway: "stripe", subaccountCode: "ACCT_x1" } });
 check(r.status === 400, "unknown gateway refused", r.json);
-r = await call("PUT", "/merchant/settlement", { token: mt, body: { gateway: "paystack", secretKey: "pk_live_public" } });
-check(r.status === 400 && r.json.code === "VALIDATION_FAILED", "public key refused", r.json);
-r = await call("PUT", "/merchant/settlement", { token: mt, body: { gateway: "paystack", secretKey: "sk_test_wrongkey" } });
-check(r.status === 400 && r.json.code === "GATEWAY_KEY_REJECTED", "key the gateway refuses", r.json);
-r = await call("PUT", "/merchant/settlement", { token: mt, body: { gateway: "paystack", secretKey: "sk_test_goodkey123" } });
-check(r.status === 200 && r.json.data.connected && r.json.data.subaccountCode === "ACCT_riderr1" && r.json.data.subaccountCreatedByRiderr && r.json.data.keyLast4 === "y123", "Paystack connected; Riderr's subaccount created", r.json);
-check(!JSON.stringify(r.json).includes("goodkey"), "the key is never sent back");
-const sb = gw.subaccountBodies.at(-1);
-check(sb.settlement_bank === "058" && sb.account_number === "0123456789" && sb.percentage_charge === 100, "subaccount pays Riderr's bank; default split gives Riderr nothing", sb);
-const stored = await Partner.findById(partner._id).select("+settlement.secretKeyEnc").lean();
-check(stored.settlement.secretKeyEnc?.startsWith("v1:") && !stored.settlement.secretKeyEnc.includes("goodkey"), "key stored encrypted");
+r = await call("PUT", "/merchant/settlement", { token: mt, body: { gateway: "paystack", subaccountCode: "not a code!" } });
+check(r.status === 400 && /ACCT_/.test(r.json.message), "bad subaccount code refused", r.json);
+r = await call("PUT", "/merchant/settlement", { token: mt, body: { gateway: "paystack", subaccountCode: "ACCT_riderr1" } });
+check(r.status === 200 && r.json.data.connected && r.json.data.subaccountCode === "ACCT_riderr1" && r.json.data.gateway === "paystack", "split set up with just the subaccount code (no gateway key)", r.json);
 r = await call("GET", "/merchant/account", { token: mt });
-check(r.json.data.settlement?.gateway === "paystack" && !JSON.stringify(r.json).includes("secretKeyEnc"), "account shows the connection, not the key", r.json.data.settlement);
+check(r.json.data.settlement?.connected === true && r.json.data.allowBilled === false, "account shows the split setup", r.json.data.settlement);
 sq = await newQuote();
-check(sq.settlement?.gateway === "paystack" && sq.settlement.subaccount === "ACCT_riderr1" && sq.settlement.riderrAmountKobo === Math.round(sq.fee.amount * 100), "live quote says how to split", sq.settlement);
+check(sq.settlement?.gateway === "paystack" && sq.settlement.subaccount === "ACCT_riderr1" && sq.settlement.riderrAmountKobo === Math.round(sq.fee.amount * 100), "quote says how to split", sq.settlement);
+r = await call("GET", `/partner/v1/quotes/${sq.quoteId}`, { key: liveKey });
+check(r.json.data.settlement?.subaccount === "ACCT_riderr1", "GET quote has it too", r.json.data);
 const fee = sq.fee.amount;
-r = await order(sq, "SPL-2");
-check(r.status === 400 && r.json.code === "PAYMENT_REQUIRED", "order without payment.reference refused", r.json);
-r = await order(sq, "SPL-3", { reference: "nope" });
-check(r.status === 402 && r.json.code === "PAYMENT_NOT_FOUND", "unknown payment refused", r.json);
-gw.txs.set("PAY-pending", { ref: "PAY-pending", status: "abandoned", amount: 50000, sub: "ACCT_riderr1", share: fee });
-r = await order(sq, "SPL-4", { reference: "PAY-pending" });
-check(r.status === 402 && r.json.code === "PAYMENT_NOT_SUCCESSFUL", "unpaid payment refused", r.json);
-gw.txs.set("PAY-nosplit", { ref: "PAY-nosplit", status: "success", amount: 50000, sub: null, share: 0 });
-r = await order(sq, "SPL-5", { reference: "PAY-nosplit" });
-check(r.status === 402 && r.json.code === "SPLIT_MISSING", "payment not split to Riderr refused", r.json);
-gw.txs.set("PAY-small", { ref: "PAY-small", status: "success", amount: 50000, sub: "ACCT_riderr1", share: fee - 100 });
-r = await order(sq, "SPL-6", { reference: "PAY-small" });
-check(r.status === 402 && r.json.code === "SPLIT_TOO_SMALL" && r.json.riderrShare === fee - 100, "Riderr's share too small refused", r.json);
-check(!(await Delivery.exists({ "partner.idempotencyKey": { $in: ["SPL-2", "SPL-3", "SPL-4", "SPL-5", "SPL-6"] } })) && (await PartnerSettlement.countDocuments()) === 0, "refused orders create nothing");
 r = await call("GET", "/merchant/billing", { token: mt });
 const owedBefore = r.json.data.owed;
-gw.txs.set("PAY-good", { ref: "PAY-good", status: "success", amount: 50000, sub: "ACCT_riderr1", share: fee });
-r = await order(sq, "SPL-7", { reference: "PAY-good" });
-check(r.status === 201 && r.json.data.status === "searching", "split verified: delivery created and dispatched", r.json);
+r = await order(sq, "SPL-2", { reference: "PAY-1" });
+check(r.status === 201 && r.json.data.status === "searching", "order accepted and dispatched", r.json);
 const splitDeliveryId = r.json.data.id;
-let rec = await PartnerSettlement.findOne({ paymentReference: "PAY-good" }).lean();
-check(rec?.status === "verified" && String(rec.deliveryId) === splitDeliveryId && rec.verifiedShare === fee && rec.expectedFee === fee && rec.orderAmount === 50000, "settlement record: verified", rec);
+let rec = await PartnerSettlement.findOne({ deliveryId: splitDeliveryId }).lean();
+check(rec?.status === "pending" && rec.expectedFee === fee && rec.paymentReference === "PAY-1" && rec.gateway === "paystack", "fee recorded: pending until seen on Riderr's bank statement", rec);
 pay = await Payment.findOne({ deliveryId: splitDeliveryId }).lean();
-check(pay.metadata.billing === "gateway_split" && pay.metadata.splitReference === "PAY-good" && pay.paymentMethod === "merchant_billed", "rider payout record made as usual, marked gateway_split", pay.metadata);
+check(pay.metadata.billing === "gateway_split" && pay.paymentMethod === "merchant_billed", "rider payout record made as usual", pay.metadata);
 r = await call("GET", "/merchant/billing", { token: mt });
-check(r.json.data.owed === owedBefore - fee, "ledger: fee recorded as already paid", { before: owedBefore, after: r.json.data.owed, fee });
-r = await order(sq, "SPL-7", { reference: "PAY-good" });
-check(r.status === 200 && r.json.idempotentReplay === true && r.json.data.id === splitDeliveryId, "retry with same Idempotency-Key replays", r.json);
+check(r.json.data.owed === owedBefore - fee, "ledger: fee recorded as paid by split", { before: owedBefore, after: r.json.data.owed, fee });
+r = await order(sq, "SPL-2", { reference: "PAY-1" });
+check(r.status === 200 && r.json.idempotentReplay === true, "retry with same Idempotency-Key replays", r.json);
 const sq2 = await newQuote();
-r = await order(sq2, "SPL-8", { reference: "PAY-good" });
-check(r.status === 409 && r.json.code === "PAYMENT_ALREADY_USED" && r.json.deliveryId === splitDeliveryId, "one payment can't pay for two deliveries", r.json);
-check(!(await PartnerQuote.findById(sq2.quoteId).lean()).usedAt, "refused order leaves the quote usable");
-r = await call("GET", "/merchant/settlement/check?reference=PAY-small&fee=" + fee, { token: mt });
-check(r.status === 200 && r.json.data.paid && r.json.data.riderrShare === fee - 100 && r.json.data.enoughForFee === false, "portal payment checker", r.json);
+r = await order(sq2, "SPL-3", { reference: "PAY-1" });
+check(r.status === 409 && r.json.code === "PAYMENT_ALREADY_USED" && r.json.deliveryId === splitDeliveryId, "one payment reference, one delivery", r.json);
+check(!(await PartnerQuote.findById(sq2.quoteId).lean()).usedAt && (await PartnerSettlement.countDocuments({ status: "claimed" })) === 0, "refused order leaves nothing behind");
+r = await order(sq2, "SPL-4");
+check(r.status === 201, "payment.reference is optional", r.json);
+const noRefDelivery = r.json.data.id;
 r = await call("GET", "/merchant/settlements", { token: mt });
-check(r.status === 200 && r.json.data.length === 1 && r.json.data[0].status === "verified" && r.json.data[0].overdue === false, "portal lists fees and their settlement", r.json);
-// The gateway settles to Riderr: reconciliation marks it settled.
-gw.settlements.push({ id: 555, refs: ["SOMEONE-ELSE", "PAY-good"] });
-let rr = await reconcileAll();
-rec = await PartnerSettlement.findOne({ paymentReference: "PAY-good" }).lean();
-check(rr.settled === 1 && rec.status === "settled" && rec.gatewaySettlementId === "555" && rec.settledBy === "reconciliation", "reconciliation matches the gateway's settlement", { rr, rec });
-r = await call("GET", "/admin/partners/settlements/summary", { token: at });
-check(r.status === 200 && r.json.data.settled.count === 1 && r.json.data.settled.fees === fee, "admin summary", r.json);
-r = await call("POST", `/partner/v1/deliveries/${splitDeliveryId}/cancel`, { key: liveKey, body: { reason: "shopper cancelled" } });
-check(r.status === 200 && r.json.data.cancellation.fee === 0, "split delivery cancelled while searching: no fee", r.json);
-await syncOpenPartnerDeliveries();
-r = await call("GET", "/merchant/billing", { token: mt });
-check(r.json.data.owed === owedBefore - fee, "cancelled: the paid fee is owed back to the merchant (credit)", r.json.data);
-// Flutterwave: the verify reply doesn't show the split, so the fee is "unconfirmed" until settlement.
-r = await call("DELETE", "/merchant/settlement", { token: mt });
-check(r.status === 200 && r.json.data.connected === false, "disconnect", r.json);
-r = await call("PUT", "/merchant/settlement", { token: mt, body: { gateway: "flutterwave", secretKey: "FLWSECK_TEST-goodkey-X" } });
-check(r.status === 200 && r.json.data.subaccountCode === "RS_riderr2" && gw.subaccountBodies.at(-1).account_bank === "058", "Flutterwave connected; subaccount created", r.json);
-sq = await newQuote();
-check(sq.settlement?.subaccounts?.[0]?.id === "RS_riderr2" && sq.settlement.subaccounts[0].transaction_charge_type === "flat_subaccount" && sq.settlement.subaccounts[0].transaction_charge === sq.fee.amount, "Flutterwave split instructions", sq.settlement);
-gw.txs.set("FLW-ok", { ref: "FLW-ok", status: "successful", amount: 30000 });
-r = await order(sq, "SPL-9", { reference: "FLW-ok" });
-check(r.status === 201, "Flutterwave payment verified: delivery created", r.json);
-const flwDelivery = r.json.data.id;
-rec = await PartnerSettlement.findOne({ paymentReference: "FLW-ok" }).lean();
-check(rec.status === "unconfirmed" && rec.verifiedShare === null, "split not shown by the gateway: unconfirmed", rec);
-r = await call("PATCH", `/admin/partners/settlements/${rec._id}`, { token: at, body: { status: "settled" } });
+check(r.status === 200 && r.json.data.length === 2 && r.json.pagination.totalFees === fee + sq2.fee.amount && r.json.data.every((x) => x.status === "pending"), "portal lists split fees", r.json);
+// Admin matches the gateway's settlement on the bank statement.
+r = await call("GET", `/admin/partners/settlements?partnerId=${partner._id}&status=pending`, { token: at });
+check(r.status === 200 && r.json.data.length === 2, "admin lists pending fees", r.json);
+const ids = r.json.data.map((x) => x.id);
+r = await call("POST", "/admin/partners/settlements/resolve", { token: at, body: { ids, status: "settled" } });
 check(r.status === 400, "resolving needs a note", r.json);
-await PartnerSettlement.collection.updateOne({ _id: rec._id }, { $set: { createdAt: new Date(Date.now() - 5 * 86400000) } });
-r = await call("GET", "/admin/partners/settlements?overdue=true", { token: at });
-check(r.status === 200 && r.json.data.length === 1 && r.json.data[0].overdue === true, "overdue fees listed for admins", r.json);
-r = await call("PATCH", `/admin/partners/settlements/${rec._id}`, { token: at, body: { status: "settled", note: "Seen on GTBank statement", bankReference: "GTB-778" } });
-check(r.status === 200 && r.json.data.status === "settled" && r.json.data.settledBy === "admin", "admin confirms it by hand", r.json);
-r = await call("PATCH", `/admin/partners/settlements/${rec._id}`, { token: at, body: { status: "written_off", note: "x" } });
+r = await call("POST", "/admin/partners/settlements/resolve", { token: at, body: { ids: [ids[0]], status: "settled", note: "Paystack settlement on GTBank statement", bankReference: "GTB-001" } });
+check(r.status === 200 && r.json.data.resolved === 1 && r.json.data.fees > 0, "admin marks a fee settled (bulk endpoint)", r.json);
+r = await call("PATCH", `/admin/partners/settlements/${ids[0]}`, { token: at, body: { status: "written_off", note: "x" } });
 check(r.status === 409 && r.json.code === "ALREADY_RESOLVED", "can't resolve twice", r.json);
+await PartnerSettlement.collection.updateOne({ _id: new mongoose.Types.ObjectId(ids[1]) }, { $set: { createdAt: new Date(Date.now() - 5 * 86400000) } });
+r = await call("GET", "/admin/partners/settlements?overdue=true", { token: at });
+check(r.status === 200 && r.json.data.length === 1 && r.json.data[0].overdue === true, "overdue fees listed", r.json);
+r = await call("GET", "/merchant/billing", { token: mt });
+const owedMid = r.json.data.owed;
+r = await call("PATCH", `/admin/partners/settlements/${ids[1]}`, { token: at, body: { status: "written_off", note: "Never arrived" } });
+check(r.status === 200 && r.json.data.status === "written_off", "admin writes off a fee that never arrived", r.json);
+const wo = (await PartnerSettlement.findById(ids[1]).lean()).expectedFee;
+r = await call("GET", "/merchant/billing", { token: mt });
+check(r.json.data.owed === owedMid + wo, "write-off bills the fee to the merchant", { before: owedMid, after: r.json.data.owed, wo });
+r = await call("GET", "/admin/partners/settlements/summary", { token: at });
+check(r.status === 200 && r.json.data.settled.count === 1 && r.json.data.writtenOff.count === 1 && r.json.data.pending.count === 0, "admin summary", r.json);
 r = await call("PATCH", "/admin/partners/settlements/nope", { token: at, body: {} });
 check(r.status === 400, "bad settlement id", r.json);
-// Billing allowed as well: an order without a payment reference is billed.
-await call("PATCH", `/admin/partners/${partner._id}/billing`, { token: at, body: { allowBilled: true } });
+await call("POST", `/partner/v1/deliveries/${splitDeliveryId}/cancel`, { key: liveKey, body: { reason: "test done" } });
+await call("POST", `/partner/v1/deliveries/${noRefDelivery}/cancel`, { key: liveKey, body: { reason: "test done" } });
+// Flutterwave
+r = await call("PUT", "/merchant/settlement", { token: mt, body: { gateway: "flutterwave", subaccountCode: "RS_A8EB7D4D9C66" } });
+check(r.status === 200 && r.json.data.gateway === "flutterwave", "switch to Flutterwave", r.json);
 sq = await newQuote();
-r = await order(sq, "SPL-10");
-check(r.status === 201 && (await Payment.findOne({ deliveryId: r.json.data.id }).lean()).metadata.billing === "postpaid", "billing allowed: order without payment is billed", r.json);
+check(sq.settlement?.subaccounts?.[0]?.id === "RS_A8EB7D4D9C66" && sq.settlement.subaccounts[0].transaction_charge_type === "flat_subaccount" && sq.settlement.subaccounts[0].transaction_charge === sq.fee.amount, "Flutterwave split instructions", sq.settlement);
+// Removing the split: billed only if allowed.
+r = await call("DELETE", "/merchant/settlement", { token: mt });
+check(r.status === 200 && r.json.data.connected === false, "remove split setup", r.json);
+r = await order(sq, "SPL-5");
+check(r.status === 402 && r.json.code === "SETTLEMENT_NOT_SET_UP", "refused again without split", r.json);
+await call("PATCH", `/admin/partners/${partner._id}/billing`, { token: at, body: { allowBilled: true } });
+r = await order(sq, "SPL-6");
+check(r.status === 201 && (await Payment.findOne({ deliveryId: r.json.data.id }).lean()).metadata.billing === "postpaid", "billing allowed: order is billed", r.json);
 await call("POST", `/partner/v1/deliveries/${r.json.data.id}/cancel`, { key: liveKey, body: { reason: "test done" } });
-await call("POST", `/partner/v1/deliveries/${flwDelivery}/cancel`, { key: liveKey, body: { reason: "test done" } });
 r = await call("POST", "/partner/v1/quotes", { key: testKey, body: { dropoff: DROPOFF } });
 r = await call("POST", "/partner/v1/deliveries", { key: testKey, body: { quoteId: r.json.data.quoteId, recipient: { name: "Chidi Okafor", phone: "08077777777" } }, headers: { "Idempotency-Key": "SPL-TEST" } });
-check(r.status === 201, "test mode never needs a payment", r.json);
+check(r.status === 201, "test mode never needs a split", r.json);
 
 console.log(`\n${failures ? `${failures} FAILED` : "ALL PASSED"}`);
 await new Promise((res) => setTimeout(res, 1000)); // let queued change-stream syncs finish
 server.close();
 hook.close();
-fakeGw.close();
 await mongoose.disconnect();
 await repl.stop();
 process.exit(failures ? 1 : 0);

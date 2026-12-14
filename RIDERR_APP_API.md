@@ -1192,9 +1192,7 @@ Set these in the hosting dashboard (Render), not only in `.env`. All are optiona
 | `FLW_SECRET_KEY`, `FLW_SECRET_HASH` | none, **required** | Flutterwave payments, payouts and webhook check |
 | `FLW_IP_RETRY_ATTEMPTS` | `8` | Without a proxy: how many fresh connections to try when Flutterwave refuses a transfer because of the IP whitelist |
 | `FLW_PROXY_URL` | none | Static-IP proxy for Flutterwave transfers (Flutterwave's IP whitelist). `QUOTAGUARDSTATIC_URL` / `FIXIE_URL` also work |
-| `PARTNER_SECRETS_KEY` | none (required in production) | Encrypts merchants' payment gateway keys. A long random string; changing it means merchants must reconnect their gateway |
-| `RIDERR_SETTLEMENT_BANK_CODE`, `RIDERR_SETTLEMENT_ACCOUNT_NUMBER` | none | Riderr's bank account that merchants' split payments pay into (CBN bank code, e.g. `058`). Without them, merchants must create Riderr's subaccount themselves |
-| `RIDERR_SETTLEMENT_ACCOUNT_NAME`, `RIDERR_SETTLEMENT_BANK_NAME`, `RIDERR_SETTLEMENT_EMAIL`, `RIDERR_SETTLEMENT_PHONE` | `Riderr Deliveries` / none | Shown to merchants and used to create the subaccount |
+| `RIDERR_SETTLEMENT_BANK_NAME`, `RIDERR_SETTLEMENT_BANK_CODE`, `RIDERR_SETTLEMENT_ACCOUNT_NUMBER`, `RIDERR_SETTLEMENT_ACCOUNT_NAME` | none / none / none / `Riderr Deliveries` | Riderr's bank account, shown to merchants in the portal so they add it as a subaccount on their Paystack or Flutterwave account. Split delivery fees are paid into it |
 | `SETTLEMENT_OVERDUE_DAYS` | `3` | When an unsettled split fee shows as overdue |
 | `PLATFORM_FEE_PERCENTAGE` | `10` | Riderr's commission; `RIDE_PLATFORM_FEE_PERCENTAGE` for rides |
 | `PLATFORM_BANK_NAME`, `PLATFORM_ACCOUNT_NUMBER`, `PLATFORM_ACCOUNT_NAME` | none | Fallback transfer account. Placeholders are refused; without a real account, customers are asked to pay by card |

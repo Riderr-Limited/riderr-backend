@@ -98,17 +98,12 @@ const PartnerSchema = new mongoose.Schema(
     pickupLocations: [PickupLocationSchema],
 
     // How Riderr is paid for live orders: the shopper's payment is split on
-    // the merchant's own gateway and Riderr's fee goes to Riderr's subaccount
-    // (services/partner/settlement.service.js).
+    // the merchant's own gateway and Riderr's fee goes to the subaccount the
+    // merchant added with Riderr's bank account (settlement.service.js).
     settlement: {
       gateway: { type: String, enum: ["paystack", "flutterwave", null], default: null },
-      secretKeyEnc: { type: String, default: null, select: false }, // utils/secretBox.js
-      keyLast4: { type: String, default: null },
-      keyMode: { type: String, enum: ["live", "test", null], default: null },
-      subaccountCode: { type: String, default: null }, // Riderr's subaccount on the merchant's gateway
-      subaccountCreatedByRiderr: { type: Boolean, default: false },
+      subaccountCode: { type: String, default: null },
       connectedAt: { type: Date, default: null },
-      lastError: { type: String, default: null },
     },
 
     billing: {
@@ -190,18 +185,14 @@ PartnerSchema.methods.toPortalJSON = function () {
   };
 };
 
-/** The merchant's gateway connection, without the key. */
+/** The merchant's split-payment setup. */
 export function settlementView(p) {
   const s = p.settlement || {};
   return {
     connected: !!(s.gateway && s.subaccountCode),
     gateway: s.gateway || null,
-    keyLast4: s.keyLast4 || null,
-    keyMode: s.keyMode || null,
     subaccountCode: s.subaccountCode || null,
-    subaccountCreatedByRiderr: !!s.subaccountCreatedByRiderr,
     connectedAt: s.connectedAt || null,
-    lastError: s.lastError || null,
   };
 }
 
