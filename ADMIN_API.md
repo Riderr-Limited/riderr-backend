@@ -844,17 +844,13 @@ Counts per collection: `{ users, drivers, companies, deliveries, payments, suppo
 
 Online shops that send deliveries from their own website through the [Merchant API](MERCHANT_API.md). They sign up themselves in the developer portal and can use test mode straight away. **An admin approves them before they can send real (live) deliveries.**
 
-**How money works:** the merchant collects the delivery fee from its shopper with the goods. Riderr gets its fee in one of two ways (`billingMode`):
-- **`prepaid`** (the default): the merchant tops up its Riderr balance online in the developer portal (Flutterwave checkout) **before** sending live orders. Each order must fit in what's left of the balance after the fees of its orders in progress, otherwise it's refused (`402 INSUFFICIENT_BALANCE`). Riderr is never owed money.
-- **`postpaid`**: the merchant pays afterwards, up to its credit limit. Use it only for merchants you trust.
-
-Riderr keeps a ledger for each merchant (the same in both modes):
+**How money works:** the merchant collects the delivery fee from its shopper with the goods, and pays Riderr afterwards. Riderr keeps a ledger for each merchant:
 - **Delivery fee:** added when a delivery is delivered.
 - **Cancellation fee:** added when the merchant cancels after a rider was assigned. It's 10% of the fee, or 20% after pickup, the customer app's rule. Admin cancellations of merchant orders follow the same rule.
-- **Settlement:** a payment from the merchant. **Online payments from the portal are added automatically** once Flutterwave confirms them (by the webhook, or by a background check every 30 seconds if the webhook is missed). Record a bank transfer yourself.
+- **Settlement:** a payment you record when the merchant pays.
 - **Adjustment:** a correction you add.
 
-**Riders are paid as for any delivery,** as soon as the drop-off code is checked: there's no shopper confirmation step. With `prepaid` the merchant has already paid; with `postpaid` Riderr pays riders before the merchant pays Riderr, and the credit limit caps that exposure.
+**Riders are paid as for any delivery,** as soon as the drop-off code is checked: there's no shopper confirmation step. So Riderr pays riders before the merchant pays Riderr. The credit limit caps that exposure.
 
 Merchant deliveries are normal deliveries: they appear in [Deliveries](#7-deliveries) with `source=partner_api`, `partnerId` and `partnerOrderRef`, and can be assigned, reassigned and cancelled there. Their payment has `paymentMethod: "merchant_billed"`. They never enter the refund queue, because Riderr didn't take the shopper's money. Correct the merchant's balance with an adjustment instead.
 
@@ -868,8 +864,7 @@ Merchants, newest first, each with `owed`. `status`: `pending_review`, `active`,
 
 The merchant's details as in the portal, plus:
 - `owner`: the portal login (`name`, `email`, `phone`, `emailVerified`, `lastLoginAt`);
-- `billingMode`: `prepaid` or `postpaid`;
-- `billing`: `mode`, `owed`, `balance` (prepaid money not yet used, = −`owed`), `available` (prepaid: what new orders can use), `totals`, `inProgress`, `creditLimit`, `creditAvailable`;
+- `billing`: `owed`, `totals`, `inProgress`, `creditLimit`, `creditAvailable`;
 - `lastUsedAt` and `requestCount` for the API.
 
 Check `businessAddress`, `cacNumber` and `website` before approving.
@@ -878,21 +873,19 @@ Check `businessAddress`, `cacNumber` and `website` before approving.
 
 | Endpoint | Body | Effect |
 |---|---|---|
-| `PATCH /:partnerId/approve` | `{ billingMode?, creditLimit?, note? }` | `active`: live keys can be created. The merchant is notified and emailed (told to top up if prepaid). `billingMode` defaults to `prepaid` |
+| `PATCH /:partnerId/approve` | `{ creditLimit?, note? }` | `active`: live keys can be created. The merchant is notified and emailed |
 | `PATCH /:partnerId/reject` | `{ reason }` (required, the merchant sees it) | `rejected`: no API access in either mode |
 | `PATCH /:partnerId/suspend` | `{ reason }` (required) | `suspended`: both modes stop at once. Deliveries already sent carry on |
 | `PATCH /:partnerId/activate` | `{ note? }` | Undoes a suspension or rejection |
-| `PATCH /:partnerId/billing` | `{ billingMode?, creditLimit? }` | Switch between `prepaid` and `postpaid`, and/or set the credit limit. Returns the billing summary |
-| `PATCH /:partnerId/credit-limit` | `{ creditLimit }` | Postpaid only. In naira; `0` = no limit. Once what the merchant owes plus the fees of its deliveries in progress would pass the limit, new orders get `402 CREDIT_LIMIT_REACHED` |
+| `PATCH /:partnerId/credit-limit` | `{ creditLimit }` | In naira; `0` = no limit. Once what the merchant owes plus the fees of its deliveries in progress would pass the limit, new orders get `402 CREDIT_LIMIT_REACHED` |
 
 ### Money
 
 | Endpoint | Body | Notes |
 |---|---|---|
-| `GET /admin/partners/billing/summary` | | `totalOwed`, `merchantsOwing`, and `merchants: [{ partnerId, businessName, status, owed, billingMode, creditLimit, lastEntryAt }]`, most owed first. A negative `owed` is a prepaid balance |
-| `GET /:partnerId/payments?status=&page=` | | The merchant's online payments: `reference` (`RMB-...`), `amount`, `status` (`pending`, `successful`, `failed`, `expired`), `channel`, `paidAt`, `failureReason`. Successful ones are already in the ledger |
+| `GET /admin/partners/billing/summary` | | `totalOwed`, `merchantsOwing`, and `merchants: [{ partnerId, businessName, status, owed, creditLimit, lastEntryAt }]`, most owed first |
 | `GET /:partnerId/ledger?type=&from=&to=&page=` | | `{ billing, entries }`. Entry types: `delivery_fee`, `cancellation_fee`, `settlement`, `adjustment` |
-| `POST /:partnerId/settlements` | `{ amount, paymentReference?, paidAt?, note? }` | The merchant paid Riderr **outside the portal** (e.g. bank transfer). `amount` > 0, in naira. The merchant is notified. Returns `{ entry, billing }`. Don't record online payments: they're added automatically |
+| `POST /:partnerId/settlements` | `{ amount, paymentReference?, paidAt?, note? }` | The merchant paid Riderr. `amount` > 0, in naira. The merchant is notified. Returns `{ entry, billing }` |
 | `POST /:partnerId/adjustments` | `{ amount, note, deliveryId? }` | Positive adds to what the merchant owes, negative reduces it. `note` is required. Use it for failed deliveries once you've agreed a charge, or to waive a fee |
 
 **Failed deliveries** (`status: failed`, set from [Deliveries](#7-deliveries)) aren't charged or paid out automatically: no rule has been decided yet. Agree it with the merchant, then add an adjustment if needed.

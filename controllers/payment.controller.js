@@ -1,5 +1,4 @@
 // controllers/payment.controller.js - MOBILE-FIRST PAYMENT FLOW
-import { isMerchantPaymentReference, confirmPayment as confirmMerchantPayment } from "../services/partner/payment.service.js";
 import Payment from "../models/payments.models.js";
 import Delivery from "../models/delivery.models.js";
 import Driver from "../models/riders.models.js";
@@ -1896,12 +1895,6 @@ export const handlePaystackWebhook = async (req, res) => {
     console.log(
       ` Flutterwave webhook: event=${eventType} tx_ref=${txRef} status=${status}`,
     );
-
-    //  A merchant paying Riderr from the developer portal 
-    if (isMerchantPaymentReference(txRef)) {
-      if (eventType === "charge.completed") await confirmMerchantPayment(txRef, { source: "webhook" });
-      return res.status(200).json({ success: true });
-    }
 
     //  Charge success 
     if (eventType === "charge.completed" && status === "successful") {

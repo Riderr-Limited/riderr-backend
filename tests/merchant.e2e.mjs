@@ -24,30 +24,6 @@ const check = (cond, label, extra) => {
   else { failures++; console.log("  FAIL", label, extra !== undefined ? JSON.stringify(extra).slice(0, 600) : ""); }
 };
 
-// A stand-in for Flutterwave's API (merchant top-ups): checkout links and verify.
-const flw = { created: new Map(), paid: new Map() }; // tx_ref -> amount
-const fakeFlw = http.createServer((rq, rs) => {
-  let body = "";
-  rq.on("data", (c) => (body += c));
-  rq.on("end", () => {
-    rs.setHeader("Content-Type", "application/json");
-    const u = new URL(rq.url, "http://x");
-    if (rq.method === "POST" && u.pathname === "/payments") {
-      const b = JSON.parse(body);
-      flw.created.set(b.tx_ref, b);
-      return rs.end(JSON.stringify({ status: "success", data: { link: `https://checkout.flw.test/${b.tx_ref}` } }));
-    }
-    if (u.pathname === "/transactions/verify_by_reference") {
-      const ref = u.searchParams.get("tx_ref");
-      if (!flw.paid.has(ref)) { rs.statusCode = 400; return rs.end(JSON.stringify({ status: "error", message: "No transaction was found for this id" })); }
-      return rs.end(JSON.stringify({ status: "success", data: { status: "successful", amount: flw.paid.get(ref), currency: "NGN", tx_ref: ref, flw_ref: `FLW-${ref}`, payment_type: "card", created_at: new Date().toISOString() } }));
-    }
-    rs.statusCode = 404;
-    rs.end("{}");
-  });
-});
-await new Promise((r) => fakeFlw.listen(0, "127.0.0.1", r));
-
 const repl = await MongoMemoryReplSet.create({ replSet: { count: 1, storageEngine: "wiredTiger" } });
 Object.assign(process.env, {
   NODE_ENV: "test",
@@ -55,9 +31,6 @@ Object.assign(process.env, {
   JWT_REFRESH_SECRET: "test-refresh",
   MERCHANT_WEBHOOK_ALLOW_HTTP: "true",
   PLATFORM_FEE_PERCENTAGE: "10",
-  FLW_API_BASE_URL: `http://127.0.0.1:${fakeFlw.address().port}`,
-  FLW_SECRET_KEY: "FLWSECK_TEST-fake-X",
-  FLW_SECRET_HASH: "test-flw-hash",
 });
 
 const mongoose = req("mongoose");
@@ -204,7 +177,7 @@ const at = await login("admin@riderr.test", "adminpass1");
 const partner = await Partner.findOne({ ownerUserId: owner._id });
 r = await call("GET", "/admin/partners?status=pending_review", { token: at });
 check(r.status === 200 && r.json.data.length === 1, "admin sees the pending merchant", r.json);
-r = await call("PATCH", `/admin/partners/${partner._id}/approve`, { token: at, body: { billingMode: "postpaid", creditLimit: 0, note: "CAC checked" } });
+r = await call("PATCH", `/admin/partners/${partner._id}/approve`, { token: at, body: { creditLimit: 0, note: "CAC checked" } });
 check(r.status === 200 && r.json.data.status === "active", "approved", r.json);
 r = await call("POST", "/merchant/keys/live/roll", { token: mt });
 check(r.status === 201 && r.json.data.secretKey.startsWith("sk_live_"), "live key created", r.json);
@@ -343,80 +316,10 @@ check(pay.status === "failed" && (pay.refund?.status || "none") === "none", "pay
 r = await call("GET", "/admin/refunds", { token: at });
 check(r.status === 200 && !JSON.stringify(r.json).includes(String(pay._id)), "admin refund list doesn't show merchant orders");
 
-console.log("\n11. Prepaid: top up online, orders paid from the balance");
-const { checkPendingPayments } = await imp("services/partner/payment.service.js");
-const { default: PartnerPayment } = await imp("models/partnerPayment.model.js");
-r = await call("PATCH", `/admin/partners/${partner._id}/billing`, { token: at, body: { billingMode: "weekly" } });
-check(r.status === 400, "bad billingMode refused", r.json);
-r = await call("PATCH", `/admin/partners/${partner._id}/billing`, { token: at, body: { billingMode: "prepaid" } });
-check(r.status === 200 && r.json.data.mode === "prepaid", "admin switches merchant to prepaid", r.json);
-const owedNow = r.json.data.owed;
-r = await call("GET", "/merchant/account", { token: mt });
-check(r.json.data.billingMode === "prepaid", "portal account shows billingMode", r.json.data?.billingMode);
-r = await call("POST", "/partner/v1/quotes", { key: liveKey, body: { dropoff: DROPOFF } });
-const pq = r.json.data;
-r = await call("POST", "/partner/v1/deliveries", { key: liveKey, body: { quoteId: pq.quoteId, recipient: { name: "Chidi Okafor", phone: "08077777777" } }, headers: { "Idempotency-Key": "ORD-9101" } });
-check(r.status === 402 && r.json.code === "INSUFFICIENT_BALANCE" && r.json.topUpNeeded === Math.ceil(pq.fee.amount), "no balance: order refused with INSUFFICIENT_BALANCE", r.json);
-check(!(await Delivery.exists({ partnerOrderRef: "ORD-9101" })), "no delivery created");
-r = await call("POST", "/partner/v1/quotes", { key: liveKey, body: { dropoff: DROPOFF } });
-check(r.status === 201, "quotes still work with no balance", r.json);
-r = await call("POST", "/merchant/billing/payments", { token: mt, body: { amount: 50 } });
-check(r.status === 400, "top-up below the minimum refused", r.json);
-r = await call("POST", "/merchant/billing/payments", { token: mt, body: { amount: 5000, redirectUrl: "https://evil.example/steal" } });
-check(r.status === 400, "redirect to another site refused", r.json);
-const topUp = Math.max(0, owedNow) + 2 * pq.fee.amount;
-r = await call("POST", "/merchant/billing/payments", { token: mt, body: { amount: topUp, redirectUrl: "http://localhost:5173/billing" } });
-check(r.status === 201 && r.json.data.reference.startsWith("RMB-") && r.json.data.checkoutUrl.includes(r.json.data.reference) && r.json.data.status === "pending", "top-up opens a Flutterwave checkout", r.json);
-const ref1 = r.json.data.reference;
-const sent = flw.created.get(ref1);
-check(sent?.amount === Math.ceil(topUp) && sent?.redirect_url === "http://localhost:5173/billing" && sent?.customer?.email === partner.contactEmail, "checkout has amount, return page and merchant email", sent);
-r = await call("GET", `/merchant/billing/payments/${ref1}`, { token: mt });
-check(r.status === 200 && r.json.data.payment.status === "pending", "not paid yet: still pending", r.json);
-flw.paid.set(ref1, Math.ceil(topUp));
-let wh = await fetch(`${BASE}/payments/webhook`, { method: "POST", headers: { "Content-Type": "application/json", "verif-hash": "wrong" }, body: JSON.stringify({ event: "charge.completed", data: { tx_ref: ref1, status: "successful" } }) });
-check(wh.status === 400 && !(await PartnerLedgerEntry.exists({ paymentReference: ref1 })), "webhook with a wrong hash credits nothing");
-for (let i = 0; i < 2; i++) {
-  wh = await fetch(`${BASE}/payments/webhook`, { method: "POST", headers: { "Content-Type": "application/json", "verif-hash": "test-flw-hash" }, body: JSON.stringify({ event: "charge.completed", data: { tx_ref: ref1, status: "successful" } }) });
-}
-check(wh.status === 200, "Flutterwave webhook accepted");
-const credits = await PartnerLedgerEntry.find({ paymentReference: ref1 }).lean();
-check(credits.length === 1 && credits[0].type === "settlement" && credits[0].amount === -Math.ceil(topUp), "paid: one settlement in the ledger (webhook sent twice)", credits);
-r = await call("GET", `/merchant/billing/payments/${ref1}`, { token: mt });
-check(r.json.data.payment.status === "successful" && r.json.data.payment.checkoutUrl === null && r.json.data.billing.balance === Math.ceil(topUp) - owedNow, "payment successful, balance updated", r.json.data);
-const balBefore = r.json.data.billing.available;
-r = await call("POST", "/partner/v1/quotes", { key: liveKey, body: { dropoff: DROPOFF } });
-r = await call("POST", "/partner/v1/deliveries", { key: liveKey, body: { quoteId: r.json.data.quoteId, recipient: { name: "Chidi Okafor", phone: "08077777777" } }, headers: { "Idempotency-Key": "ORD-9102" } });
-check(r.status === 201, "with balance: live order accepted", r.json);
-const ld4 = r.json.data.id;
-r = await call("GET", "/merchant/billing", { token: mt });
-check(r.json.data.available === balBefore - pq.fee.amount && r.json.data.inProgress.orders >= 1, "order's fee is reserved from what's available", r.json.data);
-// A payment whose webhook never arrives: the background check credits it.
-r = await call("POST", "/merchant/billing/payments", { token: mt, body: { amount: 1000 } });
-const ref2 = r.json.data.reference;
-flw.paid.set(ref2, 1000);
-let chk = await checkPendingPayments();
-check(chk.confirmed === 1 && (await PartnerPayment.findOne({ reference: ref2 })).status === "successful", "missed webhook: background check confirms it", chk);
-chk = await checkPendingPayments();
-check(chk.checked === 0 && (await PartnerLedgerEntry.countDocuments({ paymentReference: ref2 })) === 1, "checked once, credited once", chk);
-// Paid less than asked: not credited.
-r = await call("POST", "/merchant/billing/payments", { token: mt, body: { amount: 2000 } });
-const ref3 = r.json.data.reference;
-flw.paid.set(ref3, 1500);
-r = await call("GET", `/merchant/billing/payments/${ref3}`, { token: mt });
-check(r.json.data.payment.status === "pending" && !(await PartnerLedgerEntry.exists({ paymentReference: ref3 })), "amount short: not credited", r.json.data.payment);
-r = await call("GET", "/merchant/billing/payments", { token: mt });
-check(r.status === 200 && r.json.data.length === 3 && r.json.pagination.total === 3, "portal lists the merchant's payments", r.json);
-r = await call("GET", `/admin/partners/${partner._id}/payments?status=successful`, { token: at });
-check(r.status === 200 && r.json.data.length === 2, "admin sees successful online payments", r.json);
-r = await call("GET", "/merchant/billing/ledger?type=settlement", { token: mt });
-check(r.json.data.some((e) => e.paymentReference === ref1 && e.description === "Online payment"), "statement shows the online payment", r.json.data);
-await call("POST", `/partner/v1/deliveries/${ld4}/cancel`, { key: liveKey, body: { reason: "test done" } });
-
 console.log(`\n${failures ? `${failures} FAILED` : "ALL PASSED"}`);
 await new Promise((res) => setTimeout(res, 1000)); // let queued change-stream syncs finish
 server.close();
 hook.close();
-fakeFlw.close();
 await mongoose.disconnect();
 await repl.stop();
 process.exit(failures ? 1 : 0);

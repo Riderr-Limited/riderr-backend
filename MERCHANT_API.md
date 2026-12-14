@@ -4,7 +4,7 @@
 
 With the Merchant API, your shoppers pay once, on your site, for their goods and the delivery together. Your site asks Riderr for the delivery fee while the shopper enters their address, adds it to the order total, and sends Riderr the order once it's paid. Riderr's riders pick it up from you and deliver it. Your system gets an update at each step.
 
-You keep the money your shopper pays you, including the delivery fee. You pay Riderr from a balance you top up in the developer portal, and each delivery is paid from it automatically (see [Billing](#9-billing)).
+You keep the money your shopper pays you, including the delivery fee. Riderr bills you for the delivery fees afterwards (see [Billing](#9-billing)).
 
 > **Riderr developers:** how to test this feature is in [TESTING.md](TESTING.md).
 
@@ -54,9 +54,8 @@ Everything below is done in the **Riderr developer portal**.
 2. **Add a pickup location:** the store or warehouse riders collect from. You can add several and choose a default.
 3. **Create a test key** (`sk_test_...`) and start building. Test mode is free and never sends real riders (see [Test mode](#8-test-mode)).
 4. **Set a test webhook URL.** You get a signing secret once: store it next to your key.
-5. **Wait for approval.** Riderr reviews your business and approves it.
-6. **Top up your balance** in the portal (Billing). Live deliveries are paid from it.
-7. **Go live.** Create your live key (`sk_live_...`) and set your live webhook URL.
+5. **Wait for approval.** Riderr reviews your business, approves it and agrees billing terms with you.
+6. **Go live.** Create your live key (`sk_live_...`) and set your live webhook URL.
 
 ---
 
@@ -447,15 +446,15 @@ Cancel test deliveries with the normal cancel endpoint. A step that doesn't fit 
 
 ## 9. Billing
 
-You collect the delivery fee from your shopper with the rest of the order. Riderr is paid from your **Riderr balance**:
+You collect the delivery fee from your shopper with the rest of the order, and pay Riderr afterwards:
 
-- **Top up** in the developer portal (Billing → Top up), by card, bank transfer or USSD. The balance updates as soon as the payment is confirmed.
-- **Each live delivery is paid from the balance.** When you send an order, its fee is set aside; it's taken when the delivery is delivered. If the delivery is cancelled or fails, the fee is freed again, minus any [cancellation fee](#7-cancelling).
-- **Not enough balance:** new live orders are refused with `402 INSUFFICIENT_BALANCE`, which includes `available`, `fee` and `topUpNeeded`. Quotes keep working, so check for this code and alert your team, rather than failing checkout silently. Top up before you run low: the portal shows your balance and what's available.
+- **When a delivery is delivered,** its fee (the quoted amount) is added to what you owe.
+- **When you cancel after a rider is assigned,** the [cancellation fee](#7-cancelling) is added.
+- **When you pay Riderr,** for example by bank transfer, as agreed with the Riderr team, Riderr records the payment and your balance goes down.
 
-**Paying afterwards instead:** Riderr can agree to bill some businesses afterwards, up to a credit limit. Then the fees are added to what you owe, you pay from the portal (Billing → Pay now) or by bank transfer, and new orders are refused with `402 CREDIT_LIMIT_REACHED` once you reach the limit.
+The portal shows what you owe, the deliveries in progress, and a statement of every charge and payment.
 
-The portal shows your balance, the deliveries in progress, your payments, and a statement of every charge and payment. Test mode never uses your balance.
+**Credit limit:** Riderr may give your account a limit. If what you owe, plus the fees of deliveries still in progress, would go over it, new orders are refused with `402 CREDIT_LIMIT_REACHED` until you pay. Quotes keep working, so check for this code and show a message rather than failing checkout silently.
 
 **Failed deliveries:** what is charged for a failed delivery isn't settled yet. For now none is charged automatically, and Riderr will contact you about each one.
 
@@ -474,8 +473,7 @@ The portal shows your balance, the deliveries in progress, your payments, and a 
 | 400 | `QUOTE_REQUIRED`, `QUOTE_MODE_MISMATCH` | No `quoteId`, or a test quote used with a live key (or the other way round) |
 | 400 | `IDEMPOTENCY_KEY_REQUIRED`, `IDEMPOTENCY_KEY_INVALID` | Missing or malformed `Idempotency-Key` header |
 | 401 | `API_KEY_REQUIRED`, `INVALID_API_KEY` | No key, or a wrong or replaced key |
-| 402 | `INSUFFICIENT_BALANCE` | Top up your balance to send more orders (`balance`, `inProgressFees`, `available`, `fee`, `topUpNeeded` included) |
-| 402 | `CREDIT_LIMIT_REACHED` | Pay-afterwards accounts: pay what you owe to send more orders (`owed`, `inProgressFees`, `creditLimit` included) |
+| 402 | `CREDIT_LIMIT_REACHED` | Pay your balance to send more orders (`owed`, `inProgressFees`, `creditLimit` included) |
 | 403 | `LIVE_NOT_APPROVED` | Live key used before Riderr approved your business |
 | 403 | `MERCHANT_SUSPENDED`, `MERCHANT_REJECTED` | Account stopped; contact Riderr |
 | 403 | `TEST_MODE_ONLY` | Simulate called with a live key |
@@ -494,8 +492,7 @@ The portal shows your balance, the deliveries in progress, your payments, and a 
 
 - [ ] Quotes are requested from your **server**, and requested again when the address changes.
 - [ ] The order is sent only **after** payment is confirmed, with your order ID as the `Idempotency-Key`.
-- [ ] `QUOTE_EXPIRED` (re-quote and ask the shopper to confirm) and `INSUFFICIENT_BALANCE` / `CREDIT_LIMIT_REACHED` (alert your team to top up) are handled.
-- [ ] Your Riderr balance is topped up, with someone watching it.
+- [ ] `QUOTE_EXPIRED` (re-quote and ask the shopper to confirm) and `CREDIT_LIMIT_REACHED` are handled.
 - [ ] The pickup code reaches the staff who hand over parcels.
 - [ ] Your webhook endpoint checks the signature, answers fast, and ignores duplicate `id`s.
 - [ ] You've run a full test delivery: `assigned`, `picked_up`, `delivered`, plus a cancellation.

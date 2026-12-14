@@ -11,7 +11,6 @@ import {
   getBillingSummary, listEntries, recordSettlement, recordAdjustment, listBalances, entryView,
 } from "../services/partner/ledger.service.js";
 import { listEvents } from "../services/partner/webhook.service.js";
-import { listPayments } from "../services/partner/payment.service.js";
 import { MerchantError, pageParams, pagination, parseMode } from "../services/partner/common.js";
 
 const ok = (res, data, status = 200, extra = {}) => res.status(status).json({ success: true, ...extra, data });
@@ -43,17 +42,6 @@ const tellMerchant = async (p, title, message) => {
     console.error("Merchant notification failed:", e.message);
   }
 };
-
-const readBillingMode = (value) => {
-  if (!["prepaid", "postpaid"].includes(value)) throw new MerchantError(400, "VALIDATION_FAILED", "billingMode must be prepaid or postpaid");
-  return value;
-};
-
-/** "You now owe ₦x" or "Your balance is now ₦x", depending on how the merchant pays. */
-const balanceLine = (billing) =>
-  billing.mode === "prepaid"
-    ? `Your balance is now ₦${Math.max(0, billing.balance).toLocaleString()}.`
-    : `You now owe ₦${Math.max(0, billing.owed).toLocaleString()}.`;
 
 const readCreditLimit = (value) => {
   const n = Number(value);
@@ -88,7 +76,6 @@ export const getBillingOverview = async (req, res) => {
     businessName: byId.get(b.partnerId)?.businessName || null,
     status: byId.get(b.partnerId)?.status || null,
     contactEmail: byId.get(b.partnerId)?.contactEmail || null,
-    billingMode: byId.get(b.partnerId)?.billing?.mode === "postpaid" ? "postpaid" : "prepaid",
     creditLimit: byId.get(b.partnerId)?.billing?.creditLimit || 0,
   }));
   ok(res, {
@@ -103,20 +90,16 @@ export const getPartner = async (req, res) => {
   ok(res, await adminView(await loadPartner(req.params.partnerId), { withBilling: true }));
 };
 
-/** PATCH /:partnerId/approve { billingMode?, creditLimit?, note? }: live mode opens. */
+/** PATCH /:partnerId/approve { creditLimit?, note? }: live mode opens. */
 export const approvePartner = async (req, res) => {
   const p = await loadPartner(req.params.partnerId);
   if (p.status === "active") throw new MerchantError(409, "ALREADY_ACTIVE", "This merchant is already approved");
-  if (req.body?.billingMode !== undefined) p.billing.mode = readBillingMode(req.body.billingMode);
   if (req.body?.creditLimit !== undefined) p.billing.creditLimit = readCreditLimit(req.body.creditLimit);
   p.status = "active";
   p.suspendedReason = null;
   p.review = { reviewedBy: req.user._id, reviewedAt: new Date(), note: req.body?.note ? String(req.body.note).slice(0, 500) : null };
   await p.save();
-  const how = p.billing?.mode === "postpaid"
-    ? "Riderr bills you for delivery fees afterwards."
-    : "Top up your Riderr balance in the developer portal (Billing): each live delivery is paid from it.";
-  await tellMerchant(p, "Your business is approved", `You can now create your live API key in the developer portal and start sending real deliveries. ${how}`);
+  await tellMerchant(p, "Your business is approved", "You can now create your live API key in the developer portal and start sending real deliveries.");
   ok(res, await adminView(p, { withBilling: true }), 200, { message: "Merchant approved: live mode is open" });
 };
 
@@ -164,24 +147,6 @@ export const setCreditLimit = async (req, res) => {
   ok(res, await getBillingSummary(p));
 };
 
-/** PATCH /:partnerId/billing { billingMode?, creditLimit? } */
-export const setBilling = async (req, res) => {
-  const p = await loadPartner(req.params.partnerId);
-  const b = req.body || {};
-  if (b.billingMode === undefined && b.creditLimit === undefined) throw new MerchantError(400, "VALIDATION_FAILED", "Send billingMode and/or creditLimit");
-  if (b.billingMode !== undefined) p.billing.mode = readBillingMode(b.billingMode);
-  if (b.creditLimit !== undefined) p.billing.creditLimit = readCreditLimit(b.creditLimit);
-  await p.save();
-  ok(res, await getBillingSummary(p));
-};
-
-/** GET /:partnerId/payments?status=&page= : the merchant's online payments. */
-export const getPartnerPayments = async (req, res) => {
-  const p = await loadPartner(req.params.partnerId);
-  const { payments, pagination: pg } = await listPayments(p._id, req.query);
-  ok(res, payments, 200, { pagination: pg });
-};
-
 /** GET /:partnerId/ledger?type=&from=&to=&page= */
 export const getPartnerLedger = async (req, res) => {
   const p = await loadPartner(req.params.partnerId);
@@ -194,7 +159,7 @@ export const addSettlement = async (req, res) => {
   const p = await loadPartner(req.params.partnerId);
   const entry = await recordSettlement(p._id, req.body || {}, req.user._id);
   const billing = await getBillingSummary(p);
-  await tellMerchant(p, "Payment received", `We've recorded your payment of ₦${Math.abs(entry.amount).toLocaleString()}. ${balanceLine(billing)}`);
+  await tellMerchant(p, "Payment received", `We've recorded your payment of ₦${Math.abs(entry.amount).toLocaleString()}. You now owe ₦${Math.max(0, billing.owed).toLocaleString()}.`);
   ok(res, { entry: entryView(entry), billing }, 201);
 };
 

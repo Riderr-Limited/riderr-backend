@@ -38,7 +38,7 @@ if (!process.env.FLW_SECRET_KEY && !process.env.FLW_CLIENT_SECRET) {
 }
 
 const flwAxios = axios.create({
-  baseURL: process.env.FLW_API_BASE_URL || "https://api.flutterwave.com/v3", // override only for tests
+  baseURL: "https://api.flutterwave.com/v3",
   headers: { "Content-Type": "application/json" },
   timeout: 30000,
 });

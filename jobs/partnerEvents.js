@@ -3,18 +3,15 @@
 //   - every 5 s: bring every open live merchant order up to date (webhook
 //     events, finishing delivered orders, the merchant's balance);
 //   - every 5 s: send due webhooks, with retries;
-//   - every 30 s: confirm merchants' online payments the webhook missed;
 //   - a change stream, so updates normally go out within a second.
 // All of it is safe on several servers. See services/partner/events.service.js.
 import cron from "node-cron";
 import Partner from "../models/partner.model.js";
 import { syncOpenPartnerDeliveries, watchPartnerDeliveries } from "../services/partner/events.service.js";
 import { processWebhookQueue } from "../services/partner/webhook.service.js";
-import { checkPendingPayments } from "../services/partner/payment.service.js";
 
 let syncing = false;
 let sending = false;
-let checkingPayments = false;
 
 const startPartnerEventsJob = () => {
   // The old Partner API's indexes (apiKey, unique contactEmail) would block
@@ -43,20 +40,6 @@ const startPartnerEventsJob = () => {
       console.error(" Merchant webhook job error:", e.message);
     } finally {
       sending = false;
-    }
-  });
-
-  // Merchants' online payments: confirm any the Flutterwave webhook missed.
-  cron.schedule("*/30 * * * * *", async () => {
-    if (checkingPayments) return;
-    checkingPayments = true;
-    try {
-      const r = await checkPendingPayments();
-      if (r.confirmed) console.log(` Merchant payments: ${r.confirmed} confirmed by the background check`);
-    } catch (e) {
-      console.error(" Merchant payment check job error:", e.message);
-    } finally {
-      checkingPayments = false;
     }
   });
 

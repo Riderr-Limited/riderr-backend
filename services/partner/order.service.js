@@ -23,7 +23,7 @@ import { startDispatch, dispatchConfig, driverCoords } from "../dispatch/dispatc
 import { splitAmount } from "../payments/payout.service.js";
 import { sendNotification } from "../../utils/notification.js";
 import { sendSms } from "../../utils/sms.js";
-import { assertCanPay, cancellationFeeFor } from "./ledger.service.js";
+import { assertWithinCreditLimit, cancellationFeeFor } from "./ledger.service.js";
 import { syncLiveDelivery, syncTestDelivery } from "./events.service.js";
 import {
   MerchantError, deliveryView, requirePhone, requireString, optionalString, isObjectId, pageParams, pagination, PUBLIC_STATUS,
@@ -105,7 +105,7 @@ export const createOrder = async (partner, mode, body, { idempotencyKey, io } = 
   if (quote.usedAt) throw new MerchantError(409, "QUOTE_ALREADY_USED", "This quote has already been used for an order", { deliveryId: quote.deliveryId ? String(quote.deliveryId) : null });
   if (new Date(quote.expiresAt) < new Date()) throw new MerchantError(410, "QUOTE_EXPIRED", "This quote has expired. Get a new quote.");
 
-  if (mode === "live") await assertCanPay(partner, quote.fare.totalFare);
+  if (mode === "live") await assertWithinCreditLimit(partner, quote.fare.totalFare);
 
   // Claim the quote so it can be used once. Released again if the order fails.
   const claimed = await PartnerQuote.findOneAndUpdate({ _id: quote._id, usedAt: null }, { $set: { usedAt: new Date() } }, { returnDocument: "after" });
@@ -204,7 +204,7 @@ const createLive = async (partner, quote, input, idempotencyKey) => {
             paymentMethod: "merchant_billed",
             paymentType: "escrow",
             ...splitAmount(fee, "delivery"),
-            metadata: { kind: "merchant", partnerId: String(partner._id), billing: partner.billing?.mode === "postpaid" ? "postpaid" : "prepaid", merchantOrderRef: input.merchantOrderRef },
+            metadata: { kind: "merchant", partnerId: String(partner._id), billing: "postpaid", merchantOrderRef: input.merchantOrderRef },
             auditLog: [{ action: "merchant_order_created", timestamp: now, details: { partnerId: partner._id, quoteId: quote._id } }],
           },
         ],

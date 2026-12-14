@@ -15,8 +15,6 @@ import {
   suspendPartner,
   activatePartner,
   setCreditLimit,
-  setBilling,
-  getPartnerPayments,
   getPartnerLedger,
   addSettlement,
   addAdjustment,
@@ -38,8 +36,6 @@ router.patch("/:partnerId/reject", rejectPartner);
 router.patch("/:partnerId/suspend", suspendPartner);
 router.patch("/:partnerId/activate", activatePartner);
 router.patch("/:partnerId/credit-limit", setCreditLimit);
-router.patch("/:partnerId/billing", setBilling);
-router.get("/:partnerId/payments", getPartnerPayments);
 router.get("/:partnerId/ledger", getPartnerLedger);
 router.post("/:partnerId/settlements", addSettlement);
 router.post("/:partnerId/adjustments", addAdjustment);
