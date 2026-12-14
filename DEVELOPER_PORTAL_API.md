@@ -35,6 +35,7 @@ Merchants' own developers integrate with the **Merchant API**, documented separa
 8. [Fee calculator](#8-fee-calculator)
 9. [Billing](#9-billing)
 10. [Error codes](#10-error-codes)
+11. [Build checklist](#11-build-checklist)
 
 ---
 
@@ -217,13 +218,18 @@ One URL per mode. Riderr posts delivery updates to it (see [MERCHANT_API.md §6]
 
 `{ "url": "https://adafashion.ng/riderr/webhook" }`. To remove it, send `{ "url": null }`.
 
+**Responses (200):**
+- **First time for this mode:** `{ "mode": "test", "url": "https://...", "signingSecret": "whsec_..." }`, plus a `message` to show with it.
+- **Changing the URL later:** `{ "mode": "test", "url": "https://...", "hasSecret": true }`. The secret stays the same.
+- **Removing it:** `{ "mode": "test", "url": null }`. Events from then on show as `no_endpoint` in the log.
+
 - **The first time** a URL is set for a mode, the response includes `signingSecret` (`whsec_...`). Show it once, with a copy button, like an API key.
 - **Allowed URLs:** public `https://` addresses only. `localhost`, private IP addresses and `http://` return `400 WEBHOOK_URL_INVALID` or `WEBHOOK_URL_NOT_ALLOWED`. For local development, merchants can use a tunnel such as ngrok.
 - **Live:** `403 LIVE_NOT_APPROVED` before approval.
 
 ### `POST /merchant/webhooks/:mode/secret`
 
-Replaces the signing secret and returns the new `signingSecret` once. Confirm first: "Webhooks will be signed with the new secret straight away."
+Replaces the signing secret and returns `{ "mode", "signingSecret": "whsec_..." }` once (201). Confirm first: "Webhooks will be signed with the new secret straight away."
 
 ### `POST /merchant/webhooks/:mode/test`
 
@@ -281,10 +287,28 @@ All take `?mode=test|live`.
 |---|---|
 | `GET /merchant/deliveries?mode=&status=&merchantOrderRef=&from=&to=&page=&limit=` | Newest first. `status`: `searching`, `assigned`, `picked_up`, `delayed`, `delivered`, `cancelled`, `failed`, several comma-separated |
 | `GET /merchant/deliveries/:deliveryId?mode=` | One delivery, including `rider.location` while it's on the way (refresh every 30 s on the detail screen) |
-| `GET /merchant/deliveries/:deliveryId/codes?mode=` | The pickup and drop-off codes, and whether each has been used (`pickupVerified`, `dropoffVerified`). Behind a "Show codes" button |
+| `GET /merchant/deliveries/:deliveryId/codes?mode=` | The pickup and drop-off codes (see below). Behind a "Show codes" button |
 | `POST /merchant/deliveries/:deliveryId/cancel?mode=` | `{ "reason" }`. Same rules and fees as the API |
 
 Each delivery has the same JSON as the Merchant API: see [The delivery object](MERCHANT_API.md#the-delivery-object).
+
+**Codes response:**
+
+```json
+{
+  "success": true,
+  "data": {
+    "pickup": { "code": "482913", "qr": "RIDERR|6b1d3f...|P|482913", "who": "Your staff give this to the rider at pickup" },
+    "dropoff": { "code": "105377", "qr": "RIDERR|6b1d3f...|D|105377", "who": "The recipient gives this to the rider on arrival (we text it to them)" },
+    "pickupVerified": true,
+    "dropoffVerified": false
+  }
+}
+```
+
+- `pickupVerified` and `dropoffVerified` (whether the rider has used each code) are returned **in live mode only**. In test mode, leave the "used" ticks out.
+- Show `qr` as a QR code: riders can scan it instead of typing the code.
+- `404 NO_CODES` if a live delivery has no codes (rare; contact Riderr).
 
 **Cancel dialog:** show the fee before confirming.
 - `searching`: free.
@@ -378,9 +402,50 @@ The statement, newest first:
 | 403 | (no code) | Logged in, but not a merchant account |
 | 403 | `EMAIL_NOT_VERIFIED` | Keys and webhooks before email verification |
 | 403 | `LIVE_NOT_APPROVED`, `MERCHANT_SUSPENDED`, `MERCHANT_REJECTED` | Live key or live webhook; account stopped |
-| 404 | `MERCHANT_NOT_FOUND`, `PICKUP_LOCATION_NOT_FOUND`, `DELIVERY_NOT_FOUND`, `EVENT_NOT_FOUND` | |
+| 404 | `MERCHANT_NOT_FOUND`, `PICKUP_LOCATION_NOT_FOUND`, `DELIVERY_NOT_FOUND`, `EVENT_NOT_FOUND`, `NO_CODES` | |
 | 409 | `ACCOUNT_EXISTS` | Sign-up |
 | 409 | `CANNOT_CANCEL`, `STATUS_CHANGED` | Cancel |
 | 429 | `RATE_LIMITED` | Sign-up |
 
 The fee calculator also returns the Merchant API's quote errors ([MERCHANT_API.md §10](MERCHANT_API.md#10-error-codes)).
+
+---
+
+## 11. Build checklist
+
+Check these before releasing the portal. The backend side of each is covered by `npm test` (`tests/portal.e2e.mjs`).
+
+**Setup**
+- [ ] The API base URL comes from config: `https://riderr-backend.onrender.com/api` in production.
+- [ ] The deployed portal's address is set as `DEVELOPER_PORTAL_URL` on the backend (exact address, no trailing slash), or every request is blocked by CORS. `localhost:3000`, `3001` and `5173` already work for development.
+
+**Login**
+- [ ] Sign-up → "Check your email" screen → 6-digit code → login.
+- [ ] After login, refuse accounts whose `user.role` isn't `"merchant"`.
+- [ ] On `401`, call `POST /auth/refresh` once, then send the user to login if that fails too.
+- [ ] Unverified email: show the verify banner, and disable key and webhook buttons (`EMAIL_NOT_VERIFIED`).
+
+**Header and home**
+- [ ] A test/live switch that adds `?mode=` to every request that takes it. Disable live until `liveEnabled` is `true`.
+- [ ] A status banner for `pending_review`, `rejected` and `suspended` (section 2).
+- [ ] The onboarding checklist from `onboarding.steps`.
+
+**Secrets (keys and webhook secrets)**
+- [ ] Shown **once**, in a dialog with a copy button. Never stored in the browser (no localStorage).
+- [ ] "Create/Roll key" sends **exactly one** request: disable the button while it runs. A second request replaces the key the user is looking at, which then fails with `INVALID_API_KEY`.
+- [ ] Confirm before rolling a key or a webhook secret.
+
+**Screens**
+- [ ] Pickup locations: a map picker for `lat`/`lng`, the default star, and a copy button for the `id`.
+- [ ] Webhooks: URL form, "Send test" with a green tick or the error, the event log with a "problems" filter and Resend.
+- [ ] Deliveries: list with filters, detail with the rider's location (refresh every 30 s), codes behind a button, cancel showing the fee first.
+- [ ] Fee calculator.
+- [ ] Billing: what the merchant owes, the credit warning and the statement (live only).
+
+**Errors**
+- [ ] Show `message` from every error; branch on `code` where section 10 says so.
+- [ ] `429 RATE_LIMITED` on sign-up: "Too many attempts, try again in a few minutes."
+
+**Test before release**
+- [ ] Log in with the demo merchant (`npm run seed-demo-merchant`) and click through every screen.
+- [ ] Follow [MERCHANT_API.md §8](MERCHANT_API.md#8-test-mode) with a test key: quote → delivery → simulate assigned, picked_up, delivered. The webhooks arrive at a webhook.site URL, and every screen of the portal shows the delivery.
