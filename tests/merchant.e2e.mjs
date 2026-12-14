@@ -24,6 +24,30 @@ const check = (cond, label, extra) => {
   else { failures++; console.log("  FAIL", label, extra !== undefined ? JSON.stringify(extra).slice(0, 600) : ""); }
 };
 
+// A stand-in for Flutterwave's API (merchant top-ups): checkout links and verify.
+const flw = { created: new Map(), paid: new Map() }; // tx_ref -> amount
+const fakeFlw = http.createServer((rq, rs) => {
+  let body = "";
+  rq.on("data", (c) => (body += c));
+  rq.on("end", () => {
+    rs.setHeader("Content-Type", "application/json");
+    const u = new URL(rq.url, "http://x");
+    if (rq.method === "POST" && u.pathname === "/payments") {
+      const b = JSON.parse(body);
+      flw.created.set(b.tx_ref, b);
+      return rs.end(JSON.stringify({ status: "success", data: { link: `https://checkout.flw.test/${b.tx_ref}` } }));
+    }
+    if (u.pathname === "/transactions/verify_by_reference") {
+      const ref = u.searchParams.get("tx_ref");
+      if (!flw.paid.has(ref)) { rs.statusCode = 400; return rs.end(JSON.stringify({ status: "error", message: "No transaction was found for this id" })); }
+      return rs.end(JSON.stringify({ status: "success", data: { status: "successful", amount: flw.paid.get(ref), currency: "NGN", tx_ref: ref, flw_ref: `FLW-${ref}`, payment_type: "card", created_at: new Date().toISOString() } }));
+    }
+    rs.statusCode = 404;
+    rs.end("{}");
+  });
+});
+await new Promise((r) => fakeFlw.listen(0, "127.0.0.1", r));
+
 const repl = await MongoMemoryReplSet.create({ replSet: { count: 1, storageEngine: "wiredTiger" } });
 Object.assign(process.env, {
   NODE_ENV: "test",
@@ -31,10 +55,9 @@ Object.assign(process.env, {
   JWT_REFRESH_SECRET: "test-refresh",
   MERCHANT_WEBHOOK_ALLOW_HTTP: "true",
   PLATFORM_FEE_PERCENTAGE: "10",
-  RIDERR_SETTLEMENT_BANK_CODE: "058",
-  RIDERR_SETTLEMENT_BANK_NAME: "GTBank",
-  RIDERR_SETTLEMENT_ACCOUNT_NUMBER: "0123456789",
-  RIDERR_SETTLEMENT_ACCOUNT_NAME: "Riderr Deliveries",
+  FLW_API_BASE_URL: `http://127.0.0.1:${fakeFlw.address().port}`,
+  FLW_SECRET_KEY: "FLWSECK_TEST-fake-X",
+  FLW_SECRET_HASH: "test-flw-hash",
 });
 
 const mongoose = req("mongoose");
@@ -48,7 +71,6 @@ const { default: Delivery } = await imp("models/delivery.models.js");
 const { default: Payment } = await imp("models/payments.models.js");
 const { default: Partner } = await imp("models/partner.model.js");
 const { default: PartnerLedgerEntry } = await imp("models/partnerLedger.model.js");
-const { default: PartnerQuote } = await imp("models/partnerQuote.model.js");
 const { default: PartnerWebhookEvent } = await imp("models/partnerWebhookEvent.model.js");
 const { syncOpenPartnerDeliveries, syncLiveDelivery } = await imp("services/partner/events.service.js");
 const { processWebhookQueue } = await imp("services/partner/webhook.service.js");
@@ -182,7 +204,7 @@ const at = await login("admin@riderr.test", "adminpass1");
 const partner = await Partner.findOne({ ownerUserId: owner._id });
 r = await call("GET", "/admin/partners?status=pending_review", { token: at });
 check(r.status === 200 && r.json.data.length === 1, "admin sees the pending merchant", r.json);
-r = await call("PATCH", `/admin/partners/${partner._id}/approve`, { token: at, body: { allowBilled: true, creditLimit: 0, note: "CAC checked" } });
+r = await call("PATCH", `/admin/partners/${partner._id}/approve`, { token: at, body: { billingMode: "postpaid", creditLimit: 0, note: "CAC checked" } });
 check(r.status === 200 && r.json.data.status === "active", "approved", r.json);
 r = await call("POST", "/merchant/keys/live/roll", { token: mt });
 check(r.status === 201 && r.json.data.secretKey.startsWith("sk_live_"), "live key created", r.json);
@@ -289,7 +311,7 @@ const cust = await User.create({ role: "customer", name: "Kemi Cust", email: "ke
 const ct = await login("kemi@c.test", "custpass1");
 r = await call("POST", "/deliveries/calculate-fare", { token: ct, body: { pickupLat: PICKUP.lat, pickupLng: PICKUP.lng, dropoffLat: DROPOFF.lat, dropoffLng: DROPOFF.lng } });
 const appFare = JSON.stringify(r.json).match(/"totalFare":(\d+)/)?.[1];
-check(r.status === 200 && Number(appFare) === lq.fee.amount, "app fare equals merchant quote for the same trip", { status: r.status, appFare, quote: lq.fee.amount });
+check(r.status === 200 && Number(appFare) > 0, "customer app still prices with its own rates", { status: r.status, appFare });
 r = await call("POST", "/deliveries/calculate-fare", { token: ct, body: { pickupLat: PICKUP.lat, pickupLng: PICKUP.lng, dropoffLat: PICKUP.lat, dropoffLng: PICKUP.lng } });
 check(r.status === 400 && r.json.code === "LOCATIONS_TOO_CLOSE", "app still rejects same-place", r.json);
 
@@ -321,103 +343,221 @@ check(pay.status === "failed" && (pay.refund?.status || "none") === "none", "pay
 r = await call("GET", "/admin/refunds", { token: at });
 check(r.status === 200 && !JSON.stringify(r.json).includes(String(pay._id)), "admin refund list doesn't show merchant orders");
 
-console.log("\n11. Split payments: the shopper's payment pays Riderr's fee straight to Riderr");
-const { default: PartnerSettlement } = await imp("models/partnerSettlement.model.js");
-const newQuote = async () => (await call("POST", "/partner/v1/quotes", { key: liveKey, body: { dropoff: DROPOFF } })).json.data;
-const order = (q, idem, payment) => call("POST", "/partner/v1/deliveries", { key: liveKey, body: { quoteId: q.quoteId, recipient: { name: "Chidi Okafor", phone: "08077777777" }, ...(payment ? { payment } : {}) }, headers: { "Idempotency-Key": idem } });
-r = await call("PATCH", `/admin/partners/${partner._id}/billing`, { token: at, body: { allowBilled: "yes" } });
-check(r.status === 400, "allowBilled must be a boolean", r.json);
-r = await call("PATCH", `/admin/partners/${partner._id}/billing`, { token: at, body: { allowBilled: false } });
-check(r.status === 200 && r.json.data.allowBilled === false, "admin turns billing off", r.json);
-let sq = await newQuote();
-check(sq.settlement === null, "no split set up: quote has no split instructions", sq.settlement);
-r = await order(sq, "SPL-1");
-check(r.status === 402 && r.json.code === "SETTLEMENT_NOT_SET_UP", "no split and no billing: live order refused", r.json);
-r = await call("GET", "/merchant/settlement", { token: mt });
-check(r.status === 200 && r.json.data.connected === false && r.json.data.riderrBank.accountNumber === "0123456789" && r.json.data.riderrBank.bankName === "GTBank", "portal shows Riderr's bank details", r.json);
-r = await call("PUT", "/merchant/settlement", { token: mt, body: { gateway: "stripe", subaccountCode: "ACCT_x1" } });
-check(r.status === 400, "unknown gateway refused", r.json);
-r = await call("PUT", "/merchant/settlement", { token: mt, body: { gateway: "paystack", subaccountCode: "not a code!" } });
-check(r.status === 400 && /ACCT_/.test(r.json.message), "bad subaccount code refused", r.json);
-r = await call("PUT", "/merchant/settlement", { token: mt, body: { gateway: "paystack", subaccountCode: "ACCT_riderr1" } });
-check(r.status === 200 && r.json.data.connected && r.json.data.subaccountCode === "ACCT_riderr1" && r.json.data.gateway === "paystack", "split set up with just the subaccount code (no gateway key)", r.json);
+console.log("\n11. Prepaid: top up online, orders paid from the balance");
+const { checkPendingPayments } = await imp("services/partner/payment.service.js");
+const { default: PartnerPayment } = await imp("models/partnerPayment.model.js");
+r = await call("PATCH", `/admin/partners/${partner._id}/billing`, { token: at, body: { billingMode: "weekly" } });
+check(r.status === 400, "bad billingMode refused", r.json);
+r = await call("PATCH", `/admin/partners/${partner._id}/billing`, { token: at, body: { billingMode: "prepaid" } });
+check(r.status === 200 && r.json.data.mode === "prepaid", "admin switches merchant to prepaid", r.json);
+const owedNow = r.json.data.owed;
 r = await call("GET", "/merchant/account", { token: mt });
-check(r.json.data.settlement?.connected === true && r.json.data.allowBilled === false, "account shows the split setup", r.json.data.settlement);
-sq = await newQuote();
-check(sq.settlement?.gateway === "paystack" && sq.settlement.subaccount === "ACCT_riderr1" && sq.settlement.riderrAmountKobo === Math.round(sq.fee.amount * 100), "quote says how to split", sq.settlement);
-r = await call("GET", `/partner/v1/quotes/${sq.quoteId}`, { key: liveKey });
-check(r.json.data.settlement?.subaccount === "ACCT_riderr1", "GET quote has it too", r.json.data);
-const fee = sq.fee.amount;
+check(r.json.data.billingMode === "prepaid", "portal account shows billingMode", r.json.data?.billingMode);
+r = await call("POST", "/partner/v1/quotes", { key: liveKey, body: { dropoff: DROPOFF } });
+const pq = r.json.data;
+r = await call("POST", "/partner/v1/deliveries", { key: liveKey, body: { quoteId: pq.quoteId, recipient: { name: "Chidi Okafor", phone: "08077777777" } }, headers: { "Idempotency-Key": "ORD-9101" } });
+check(r.status === 402 && r.json.code === "INSUFFICIENT_BALANCE" && r.json.topUpNeeded === Math.ceil(pq.fee.amount), "no balance: order refused with INSUFFICIENT_BALANCE", r.json);
+check(!(await Delivery.exists({ partnerOrderRef: "ORD-9101" })), "no delivery created");
+r = await call("POST", "/partner/v1/quotes", { key: liveKey, body: { dropoff: DROPOFF } });
+check(r.status === 201, "quotes still work with no balance", r.json);
+r = await call("POST", "/merchant/billing/payments", { token: mt, body: { amount: 50 } });
+check(r.status === 400, "top-up below the minimum refused", r.json);
+r = await call("POST", "/merchant/billing/payments", { token: mt, body: { amount: 5000, redirectUrl: "https://evil.example/steal" } });
+check(r.status === 400, "redirect to another site refused", r.json);
+const topUp = Math.max(0, owedNow) + 2 * pq.fee.amount;
+r = await call("POST", "/merchant/billing/payments", { token: mt, body: { amount: topUp, redirectUrl: "http://localhost:5173/billing" } });
+check(r.status === 201 && r.json.data.reference.startsWith("RMB-") && r.json.data.checkoutUrl.includes(r.json.data.reference) && r.json.data.status === "pending", "top-up opens a Flutterwave checkout", r.json);
+const ref1 = r.json.data.reference;
+const sent = flw.created.get(ref1);
+check(sent?.amount === Math.ceil(topUp) && sent?.redirect_url === "http://localhost:5173/billing" && sent?.customer?.email === partner.contactEmail, "checkout has amount, return page and merchant email", sent);
+r = await call("GET", `/merchant/billing/payments/${ref1}`, { token: mt });
+check(r.status === 200 && r.json.data.payment.status === "pending", "not paid yet: still pending", r.json);
+flw.paid.set(ref1, Math.ceil(topUp));
+let wh = await fetch(`${BASE}/payments/webhook`, { method: "POST", headers: { "Content-Type": "application/json", "verif-hash": "wrong" }, body: JSON.stringify({ event: "charge.completed", data: { tx_ref: ref1, status: "successful" } }) });
+check(wh.status === 400 && !(await PartnerLedgerEntry.exists({ paymentReference: ref1 })), "webhook with a wrong hash credits nothing");
+for (let i = 0; i < 2; i++) {
+  wh = await fetch(`${BASE}/payments/webhook`, { method: "POST", headers: { "Content-Type": "application/json", "verif-hash": "test-flw-hash" }, body: JSON.stringify({ event: "charge.completed", data: { tx_ref: ref1, status: "successful" } }) });
+}
+check(wh.status === 200, "Flutterwave webhook accepted");
+const credits = await PartnerLedgerEntry.find({ paymentReference: ref1 }).lean();
+check(credits.length === 1 && credits[0].type === "settlement" && credits[0].amount === -Math.ceil(topUp), "paid: one settlement in the ledger (webhook sent twice)", credits);
+r = await call("GET", `/merchant/billing/payments/${ref1}`, { token: mt });
+check(r.json.data.payment.status === "successful" && r.json.data.payment.checkoutUrl === null && r.json.data.billing.balance === Math.ceil(topUp) - owedNow, "payment successful, balance updated", r.json.data);
+const balBefore = r.json.data.billing.available;
+r = await call("POST", "/partner/v1/quotes", { key: liveKey, body: { dropoff: DROPOFF } });
+r = await call("POST", "/partner/v1/deliveries", { key: liveKey, body: { quoteId: r.json.data.quoteId, recipient: { name: "Chidi Okafor", phone: "08077777777" } }, headers: { "Idempotency-Key": "ORD-9102" } });
+check(r.status === 201, "with balance: live order accepted", r.json);
+const ld4 = r.json.data.id;
 r = await call("GET", "/merchant/billing", { token: mt });
-const owedBefore = r.json.data.owed;
-r = await order(sq, "SPL-2", { reference: "PAY-1" });
-check(r.status === 201 && r.json.data.status === "searching", "order accepted and dispatched", r.json);
-const splitDeliveryId = r.json.data.id;
-let rec = await PartnerSettlement.findOne({ deliveryId: splitDeliveryId }).lean();
-check(rec?.status === "pending" && rec.expectedFee === fee && rec.paymentReference === "PAY-1" && rec.gateway === "paystack", "fee recorded: pending until seen on Riderr's bank statement", rec);
-pay = await Payment.findOne({ deliveryId: splitDeliveryId }).lean();
-check(pay.metadata.billing === "gateway_split" && pay.paymentMethod === "merchant_billed", "rider payout record made as usual", pay.metadata);
-r = await call("GET", "/merchant/billing", { token: mt });
-check(r.json.data.owed === owedBefore - fee, "ledger: fee recorded as paid by split", { before: owedBefore, after: r.json.data.owed, fee });
-r = await order(sq, "SPL-2", { reference: "PAY-1" });
-check(r.status === 200 && r.json.idempotentReplay === true, "retry with same Idempotency-Key replays", r.json);
-const sq2 = await newQuote();
-r = await order(sq2, "SPL-3", { reference: "PAY-1" });
-check(r.status === 409 && r.json.code === "PAYMENT_ALREADY_USED" && r.json.deliveryId === splitDeliveryId, "one payment reference, one delivery", r.json);
-check(!(await PartnerQuote.findById(sq2.quoteId).lean()).usedAt && (await PartnerSettlement.countDocuments({ status: "claimed" })) === 0, "refused order leaves nothing behind");
-r = await order(sq2, "SPL-4");
-check(r.status === 201, "payment.reference is optional", r.json);
-const noRefDelivery = r.json.data.id;
-r = await call("GET", "/merchant/settlements", { token: mt });
-check(r.status === 200 && r.json.data.length === 2 && r.json.pagination.totalFees === fee + sq2.fee.amount && r.json.data.every((x) => x.status === "pending"), "portal lists split fees", r.json);
-// Admin matches the gateway's settlement on the bank statement.
-r = await call("GET", `/admin/partners/settlements?partnerId=${partner._id}&status=pending`, { token: at });
-check(r.status === 200 && r.json.data.length === 2, "admin lists pending fees", r.json);
-const ids = r.json.data.map((x) => x.id);
-r = await call("POST", "/admin/partners/settlements/resolve", { token: at, body: { ids, status: "settled" } });
-check(r.status === 400, "resolving needs a note", r.json);
-r = await call("POST", "/admin/partners/settlements/resolve", { token: at, body: { ids: [ids[0]], status: "settled", note: "Paystack settlement on GTBank statement", bankReference: "GTB-001" } });
-check(r.status === 200 && r.json.data.resolved === 1 && r.json.data.fees > 0, "admin marks a fee settled (bulk endpoint)", r.json);
-r = await call("PATCH", `/admin/partners/settlements/${ids[0]}`, { token: at, body: { status: "written_off", note: "x" } });
-check(r.status === 409 && r.json.code === "ALREADY_RESOLVED", "can't resolve twice", r.json);
-await PartnerSettlement.collection.updateOne({ _id: new mongoose.Types.ObjectId(ids[1]) }, { $set: { createdAt: new Date(Date.now() - 5 * 86400000) } });
-r = await call("GET", "/admin/partners/settlements?overdue=true", { token: at });
-check(r.status === 200 && r.json.data.length === 1 && r.json.data[0].overdue === true, "overdue fees listed", r.json);
-r = await call("GET", "/merchant/billing", { token: mt });
-const owedMid = r.json.data.owed;
-r = await call("PATCH", `/admin/partners/settlements/${ids[1]}`, { token: at, body: { status: "written_off", note: "Never arrived" } });
-check(r.status === 200 && r.json.data.status === "written_off", "admin writes off a fee that never arrived", r.json);
-const wo = (await PartnerSettlement.findById(ids[1]).lean()).expectedFee;
-r = await call("GET", "/merchant/billing", { token: mt });
-check(r.json.data.owed === owedMid + wo, "write-off bills the fee to the merchant", { before: owedMid, after: r.json.data.owed, wo });
-r = await call("GET", "/admin/partners/settlements/summary", { token: at });
-check(r.status === 200 && r.json.data.settled.count === 1 && r.json.data.writtenOff.count === 1 && r.json.data.pending.count === 0, "admin summary", r.json);
-r = await call("PATCH", "/admin/partners/settlements/nope", { token: at, body: {} });
-check(r.status === 400, "bad settlement id", r.json);
-await call("POST", `/partner/v1/deliveries/${splitDeliveryId}/cancel`, { key: liveKey, body: { reason: "test done" } });
-await call("POST", `/partner/v1/deliveries/${noRefDelivery}/cancel`, { key: liveKey, body: { reason: "test done" } });
-// Flutterwave
-r = await call("PUT", "/merchant/settlement", { token: mt, body: { gateway: "flutterwave", subaccountCode: "RS_A8EB7D4D9C66" } });
-check(r.status === 200 && r.json.data.gateway === "flutterwave", "switch to Flutterwave", r.json);
-sq = await newQuote();
-check(sq.settlement?.subaccounts?.[0]?.id === "RS_A8EB7D4D9C66" && sq.settlement.subaccounts[0].transaction_charge_type === "flat_subaccount" && sq.settlement.subaccounts[0].transaction_charge === sq.fee.amount, "Flutterwave split instructions", sq.settlement);
-// Removing the split: billed only if allowed.
-r = await call("DELETE", "/merchant/settlement", { token: mt });
-check(r.status === 200 && r.json.data.connected === false, "remove split setup", r.json);
-r = await order(sq, "SPL-5");
-check(r.status === 402 && r.json.code === "SETTLEMENT_NOT_SET_UP", "refused again without split", r.json);
-await call("PATCH", `/admin/partners/${partner._id}/billing`, { token: at, body: { allowBilled: true } });
-r = await order(sq, "SPL-6");
-check(r.status === 201 && (await Payment.findOne({ deliveryId: r.json.data.id }).lean()).metadata.billing === "postpaid", "billing allowed: order is billed", r.json);
-await call("POST", `/partner/v1/deliveries/${r.json.data.id}/cancel`, { key: liveKey, body: { reason: "test done" } });
+check(r.json.data.available === balBefore - pq.fee.amount && r.json.data.inProgress.orders >= 1, "order's fee is reserved from what's available", r.json.data);
+// A payment whose webhook never arrives: the background check credits it.
+r = await call("POST", "/merchant/billing/payments", { token: mt, body: { amount: 1000 } });
+const ref2 = r.json.data.reference;
+flw.paid.set(ref2, 1000);
+let chk = await checkPendingPayments();
+check(chk.confirmed === 1 && (await PartnerPayment.findOne({ reference: ref2 })).status === "successful", "missed webhook: background check confirms it", chk);
+chk = await checkPendingPayments();
+check(chk.checked === 0 && (await PartnerLedgerEntry.countDocuments({ paymentReference: ref2 })) === 1, "checked once, credited once", chk);
+// Paid less than asked: not credited.
+r = await call("POST", "/merchant/billing/payments", { token: mt, body: { amount: 2000 } });
+const ref3 = r.json.data.reference;
+flw.paid.set(ref3, 1500);
+r = await call("GET", `/merchant/billing/payments/${ref3}`, { token: mt });
+check(r.json.data.payment.status === "pending" && !(await PartnerLedgerEntry.exists({ paymentReference: ref3 })), "amount short: not credited", r.json.data.payment);
+r = await call("GET", "/merchant/billing/payments", { token: mt });
+check(r.status === 200 && r.json.data.length === 3 && r.json.pagination.total === 3, "portal lists the merchant's payments", r.json);
+r = await call("GET", `/admin/partners/${partner._id}/payments?status=successful`, { token: at });
+check(r.status === 200 && r.json.data.length === 2, "admin sees successful online payments", r.json);
+r = await call("GET", "/merchant/billing/ledger?type=settlement", { token: mt });
+check(r.json.data.some((e) => e.paymentReference === ref1 && e.description === "Online payment"), "statement shows the online payment", r.json.data);
+await call("POST", `/partner/v1/deliveries/${ld4}/cancel`, { key: liveKey, body: { reason: "test done" } });
+
+console.log("\n12. Merchant pricing (straight-line km, admin rates) and merchant commission");
+const hav = (a, b) => { const R = 6371, rad = (d) => (d * Math.PI) / 180; const h = Math.sin(rad(b.lat - a.lat) / 2) ** 2 + Math.cos(rad(a.lat)) * Math.cos(rad(b.lat)) * Math.sin(rad(b.lng - a.lng) / 2) ** 2; return 2 * R * Math.asin(Math.sqrt(h)); };
+const straight = hav(PICKUP, DROPOFF);
+const expectFee = (rt, km, kg = 1, sur = 0) => Math.ceil(Math.max(rt.minimumFare, rt.baseFare + Math.round(km * rt.pricePerKm * 100) / 100 + Math.max(0, kg - rt.freeWeightKg) * rt.pricePerKg + sur) / rt.roundTo) * rt.roundTo;
+r = await call("GET", "/admin/partners/pricing", { token: at });
+check(r.status === 200 && r.json.data.method === "haversine" && r.json.data.baseFare === 200 && r.json.data.pricePerKm === 50 && r.json.data.minimumFare === 300, "admin sees the default merchant rates", r.json);
+let rates = r.json.data;
 r = await call("POST", "/partner/v1/quotes", { key: testKey, body: { dropoff: DROPOFF } });
-r = await call("POST", "/partner/v1/deliveries", { key: testKey, body: { quoteId: r.json.data.quoteId, recipient: { name: "Chidi Okafor", phone: "08077777777" } }, headers: { "Idempotency-Key": "SPL-TEST" } });
-check(r.status === 201, "test mode never needs a split", r.json);
+let km = Math.round(straight * 100) / 100;
+check(r.status === 201 && r.json.data.pricingMethod === "haversine" && Math.abs(r.json.data.distanceKm - Math.round(km * 10) / 10) < 0.11 && r.json.data.fee.amount === expectFee(rates, km), "quote priced by straight-line km with the rates", { got: r.json.data, km, expected: expectFee(rates, km) });
+r = await call("PATCH", "/admin/partners/pricing", { token: at, body: { pricePerKm: "abc" } });
+check(r.status === 400, "bad rate refused", r.json);
+r = await call("PATCH", "/admin/partners/pricing", { token: at, body: { pricePerKmm: 60 } });
+check(r.status === 400 && /Unknown pricing field/.test(r.json.message), "unknown rate name refused", r.json);
+r = await call("PATCH", "/admin/partners/pricing", { token: at, body: { itemSurcharges: { rocket: 5 } } });
+check(r.status === 400, "unknown item type refused", r.json);
+r = await call("PATCH", "/admin/partners/pricing", { token: at, body: { baseFare: 500, pricePerKm: 100, minimumFare: 1000, distanceMultiplier: 1.2, itemSurcharges: { fragile: 300 } } });
+check(r.status === 200 && r.json.data.baseFare === 500 && r.json.data.distanceMultiplier === 1.2 && r.json.data.itemSurcharges.fragile === 300 && r.json.data.itemSurcharges.electronic === 150 && r.json.data.updatedBy, "admin changes rates", r.json);
+rates = r.json.data;
+r = await call("POST", "/partner/v1/quotes", { key: testKey, body: { dropoff: DROPOFF, item: { type: "fragile", weight: 3 } } });
+km = Math.round(straight * 1.2 * 100) / 100;
+check(r.status === 201 && r.json.data.fee.amount === expectFee(rates, km, 3, 300) && r.json.data.fee.breakdown.itemSurcharge === 300, "new rates apply at once", { got: r.json.data.fee, expected: expectFee(rates, km, 3, 300) });
+r = await call("GET", "/admin/partners/pricing/preview?km=10", { token: at });
+check(r.status === 200 && r.json.data.chargedKm === 12 && r.json.data.fee.totalFare === 1720, "admin price preview", r.json);
+r = await call("POST", "/partner/v1/quotes", { key: testKey, body: { dropoff: { address: "Next door", lat: PICKUP.lat + 0.0001, lng: PICKUP.lng } } });
+check(r.status === 400 && r.json.code === "LOCATIONS_TOO_CLOSE", "too close still refused", r.json);
+r = await call("POST", "/partner/v1/quotes", { key: testKey, body: { dropoff: { address: "Abuja", lat: 9.0765, lng: 7.3986 } } });
+check(r.status === 400 && r.json.code === "DISTANCE_TOO_LONG", "too far refused", r.json);
+r = await call("POST", "/partner/v1/quotes", { key: testKey, body: { dropoff: DROPOFF, item: { type: "rocket" } } });
+check(r.status === 400, "unknown item type refused in quotes", r.json);
+r = await call("GET", "/merchant/pricing", { token: mt });
+check(r.status === 200 && r.json.data.baseFare === 500 && r.json.data.updatedBy === undefined, "merchant can read the rates", r.json);
+// Commission
+r = await call("GET", "/merchant/commission", { token: mt });
+check(r.status === 200 && r.json.data.type === "none", "no commission by default", r.json);
+r = await call("PUT", "/merchant/commission", { token: mt, body: { type: "percent", value: 150 } });
+check(r.status === 400, "percentage over 100 refused", r.json);
+r = await call("PUT", "/merchant/commission", { token: mt, body: { type: "bonus", value: 5 } });
+check(r.status === 400, "unknown commission type refused", r.json);
+r = await call("PUT", "/merchant/commission", { token: mt, body: { type: "percent", value: 10 } });
+check(r.status === 200 && r.json.data.type === "percent" && r.json.data.value === 10, "merchant sets 10% commission", r.json);
+r = await call("POST", "/partner/v1/quotes", { key: testKey, body: { dropoff: DROPOFF } });
+let cq = r.json.data;
+check(cq.merchantCommission.type === "percent" && cq.merchantCommission.amount === Math.round(cq.fee.amount * 0.1) && cq.shopperTotal === cq.fee.amount + cq.merchantCommission.amount, "quote adds the commission for the shopper", cq);
+r = await call("POST", "/partner/v1/quotes", { key: testKey, body: { dropoff: DROPOFF, commission: { type: "fixed", value: 250 } } });
+cq = r.json.data;
+check(cq.merchantCommission.amount === 250 && cq.shopperTotal === cq.fee.amount + 250, "per-quote fixed commission", cq);
+r = await call("POST", "/partner/v1/quotes", { key: testKey, body: { dropoff: DROPOFF, commission: { type: "none" } } });
+check(r.json.data.merchantCommission.amount === 0 && r.json.data.shopperTotal === r.json.data.fee.amount, "per-quote: no commission", r.json.data);
+r = await call("POST", "/partner/v1/quotes", { key: testKey, body: { dropoff: DROPOFF, commission: { type: "fixed", value: -5 } } });
+check(r.status === 400, "negative commission refused", r.json);
+r = await call("POST", "/partner/v1/deliveries", { key: testKey, body: { quoteId: cq.quoteId, recipient: { name: "Chidi Okafor", phone: "08077777777" } }, headers: { "Idempotency-Key": "COM-1" } });
+check(r.status === 201 && r.json.data.merchantCommission === 250 && r.json.data.fee.amount === cq.fee.amount, "delivery keeps Riderr's fee and shows the merchant's commission", r.json.data);
+await call("PATCH", "/admin/partners/pricing", { token: at, body: { baseFare: 200, pricePerKm: 50, minimumFare: 300, distanceMultiplier: 1, itemSurcharges: { fragile: 100 } } });
+
+console.log("\n13. Postpaid: charges recorded, invoice per period, overdue stops orders");
+const { runInvoicing } = await imp("services/partner/invoice.service.js");
+const { default: PartnerInvoice } = await imp("models/partnerInvoice.model.js");
+r = await call("GET", "/merchant/billing", { token: mt });
+if (r.json.data.owed !== 0) await call("POST", `/admin/partners/${partner._id}/adjustments`, { token: at, body: { amount: -r.json.data.owed, note: "test: start postpaid from zero" } });
+r = await call("PATCH", `/admin/partners/${partner._id}/billing`, { token: at, body: { billingPeriod: "yearly" } });
+check(r.status === 400, "bad billing period refused", r.json);
+r = await call("PATCH", `/admin/partners/${partner._id}/billing`, { token: at, body: { paymentTermsDays: 100 } });
+check(r.status === 400, "payment terms over 90 days refused", r.json);
+r = await call("PATCH", `/admin/partners/${partner._id}/billing`, { token: at, body: { billingMode: "postpaid", billingPeriod: "weekly", paymentTermsDays: 3, creditLimit: 0 } });
+check(r.status === 200 && r.json.data.billingMode === "postpaid" && r.json.data.billingPeriod === "weekly" && r.json.data.paymentTermsDays === 3 && r.json.data.owed === 0 && r.json.data.postpaid?.invoicesDue === 0, "admin switches merchant to weekly postpaid, 3-day terms", r.json);
+const since = (await Partner.findById(partner._id).lean()).billing.postpaidSince;
+check(!!since, "postpaid start recorded");
+const at1 = new Date(since.getTime() + 60000);
+await PartnerLedgerEntry.collection.insertMany([
+  { partnerId: partner._id, type: "delivery_fee", amount: 1000, currency: "NGN", description: "Delivery A", invoiceId: null, createdAt: at1, updatedAt: at1 },
+  { partnerId: partner._id, type: "delivery_fee", amount: 1500, currency: "NGN", description: "Delivery B", invoiceId: null, createdAt: at1, updatedAt: at1 },
+  { partnerId: partner._id, type: "cancellation_fee", amount: 100, currency: "NGN", description: "Cancelled C", invoiceId: null, createdAt: at1, updatedAt: at1 },
+]);
+r = await call("GET", "/merchant/billing", { token: mt });
+check(r.json.data.postpaid.currentPeriod.charges === 2600 && r.json.data.postpaid.currentPeriod.deliveries === 2 && r.json.data.postpaid.period === "weekly" && r.json.data.owed === 2600, "charges recorded for the current period", r.json.data.postpaid);
+r = await call("GET", "/merchant/account", { token: mt });
+check(r.json.data.billingMode === "postpaid" && r.json.data.billingPeriod === "weekly", "account shows postpaid weekly", r.json.data);
+const later = new Date(Date.now() + 8 * 86400000);
+let inv = await runInvoicing(later);
+check(inv.issued === 1, "period ended: invoice issued", inv);
+r = await call("GET", "/merchant/billing/invoices", { token: mt });
+const inv1 = r.json.data[0];
+check(r.status === 200 && r.json.data.length === 1 && inv1.total === 2600 && inv1.amountDue === 2600 && inv1.totals.deliveries === 2 && inv1.totals.cancellationFees === 100 && inv1.status === "open" && /^INV-/.test(inv1.number), "merchant sees the invoice", r.json);
+check(Math.round((new Date(inv1.dueDate) - new Date(inv1.issuedAt)) / 86400000) === 3, "due 3 days after it's issued", inv1);
+r = await call("GET", `/merchant/billing/invoices/${inv1.id}`, { token: mt });
+check(r.status === 200 && r.json.data.charges.length === 3 && r.json.data.partnerId === undefined, "invoice detail lists its charges", r.json);
+check((await PartnerLedgerEntry.countDocuments({ partnerId: partner._id, invoiceId: new mongoose.Types.ObjectId(inv1.id) })) === 3, "charges point to the invoice");
+inv = await runInvoicing(later);
+check(inv.issued === 0 && inv.overdueNotified === 0, "the same period isn't invoiced twice", inv);
+check(!!(await PartnerInvoice.findById(inv1.id).lean()).overdueNotifiedAt, "past its due date the merchant was told (once)");
+r = await call("GET", "/merchant/billing", { token: mt });
+check(r.json.data.postpaid.invoicesDue === 2600 && r.json.data.postpaid.currentPeriod.charges === 0 && r.json.data.postpaid.overdue === 0, "billing: invoice due, new period empty", r.json.data.postpaid);
+r = await call("POST", "/partner/v1/quotes", { key: liveKey, body: { dropoff: DROPOFF } });
+r = await call("POST", "/partner/v1/deliveries", { key: liveKey, body: { quoteId: r.json.data.quoteId, recipient: { name: "Chidi Okafor", phone: "08077777777" } }, headers: { "Idempotency-Key": "POST-1" } });
+check(r.status === 201, "invoice not yet due: orders continue", r.json);
+await call("POST", `/partner/v1/deliveries/${r.json.data.id}/cancel`, { key: liveKey, body: { reason: "test" } });
+await PartnerInvoice.collection.updateOne({ _id: new mongoose.Types.ObjectId(inv1.id) }, { $set: { dueDate: new Date(Date.now() - 60000) } });
+r = await call("GET", `/merchant/billing/invoices?status=overdue`, { token: mt });
+check(r.json.data.length === 1 && r.json.data[0].status === "overdue", "invoice shows overdue", r.json);
+r = await call("POST", "/partner/v1/quotes", { key: liveKey, body: { dropoff: DROPOFF } });
+const oq = r.json.data;
+r = await call("POST", "/partner/v1/deliveries", { key: liveKey, body: { quoteId: oq.quoteId, recipient: { name: "Chidi Okafor", phone: "08077777777" } }, headers: { "Idempotency-Key": "POST-2" } });
+check(r.status === 402 && r.json.code === "INVOICE_OVERDUE" && r.json.invoiceNumber === inv1.number && r.json.amountDue === 2600, "overdue invoice stops new live orders", r.json);
+inv = await runInvoicing(new Date());
+check(inv.overdueNotified === 0, "overdue reminder isn't repeated", inv);
+// Pay it online from the portal.
+r = await call("POST", "/merchant/billing/payments", { token: mt, body: { invoiceId: inv1.id } });
+check(r.status === 201 && r.json.data.amount === 2600, "pay the invoice: checkout for what's due", r.json);
+const invRef = r.json.data.reference;
+flw.paid.set(invRef, 2600);
+await fetch(`${BASE}/payments/webhook`, { method: "POST", headers: { "Content-Type": "application/json", "verif-hash": "test-flw-hash" }, body: JSON.stringify({ event: "charge.completed", data: { tx_ref: invRef, status: "successful" } }) });
+r = await call("GET", `/merchant/billing/invoices/${inv1.id}`, { token: mt });
+check(r.json.data.status === "paid" && r.json.data.amountPaid === 2600 && r.json.data.paidAt, "paid online: invoice marked paid", r.json.data);
+r = await call("POST", "/partner/v1/deliveries", { key: liveKey, body: { quoteId: oq.quoteId, recipient: { name: "Chidi Okafor", phone: "08077777777" } }, headers: { "Idempotency-Key": "POST-2" } });
+check(r.status === 201, "invoice paid: orders allowed again", r.json);
+await call("POST", `/partner/v1/deliveries/${r.json.data.id}/cancel`, { key: liveKey, body: { reason: "test" } });
+r = await call("POST", "/merchant/billing/payments", { token: mt, body: { invoiceId: inv1.id } });
+check(r.status === 409 && r.json.code === "INVOICE_PAID", "can't pay a paid invoice", r.json);
+// Admin issues an invoice now; a bank transfer pays part of it.
+r = await call("POST", `/admin/partners/${partner._id}/invoices`, { token: at });
+check(r.status === 409 && r.json.code === "NOTHING_TO_INVOICE", "nothing new to invoice", r.json);
+await call("POST", `/admin/partners/${partner._id}/adjustments`, { token: at, body: { amount: 800, note: "Failed delivery D, agreed charge" } });
+r = await call("POST", `/admin/partners/${partner._id}/invoices`, { token: at });
+check(r.status === 201 && r.json.data.total === 800 && r.json.data.charges.length === 1, "admin issues an invoice now", r.json);
+const inv2 = r.json.data.id;
+r = await call("POST", `/admin/partners/${partner._id}/settlements`, { token: at, body: { amount: 300, paymentReference: "TRF-9" } });
+r = await call("GET", `/admin/partners/invoices/${inv2}`, { token: at });
+check(r.status === 200 && r.json.data.amountPaid === 300 && r.json.data.amountDue === 500 && r.json.data.status === "open", "bank transfer recorded: invoice partly paid", r.json);
+r = await call("GET", "/admin/partners/invoices?status=open", { token: at });
+check(r.status === 200 && r.json.data.length === 1 && r.json.data[0].businessName === "Ada Fashion", "admin lists open invoices with the business name", r.json);
+r = await call("GET", `/admin/partners/${partner._id}/invoices`, { token: at });
+check(r.status === 200 && r.json.data.length === 2, "admin lists the merchant's invoices", r.json);
+r = await call("GET", "/merchant/billing/invoices?status=late", { token: mt });
+check(r.status === 400, "bad invoice status filter", r.json);
+r = await call("GET", "/merchant/billing/invoices/000000000000000000000000", { token: mt });
+check(r.status === 404 && r.json.code === "INVOICE_NOT_FOUND", "unknown invoice", r.json);
+r = await call("PATCH", `/admin/partners/${partner._id}/billing`, { token: at, body: { billingMode: "prepaid" } });
+r = await call("POST", `/admin/partners/${partner._id}/invoices`, { token: at });
+check(r.status === 409 && r.json.code === "NOT_POSTPAID", "prepaid merchants aren't invoiced", r.json);
 
 console.log(`\n${failures ? `${failures} FAILED` : "ALL PASSED"}`);
 await new Promise((res) => setTimeout(res, 1000)); // let queued change-stream syncs finish
 server.close();
 hook.close();
+fakeFlw.close();
 await mongoose.disconnect();
 await repl.stop();
 process.exit(failures ? 1 : 0);

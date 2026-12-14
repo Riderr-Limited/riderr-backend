@@ -9,10 +9,22 @@
 //   - each payment the merchant makes (an admin records it)
 //   +/- admin adjustments
 // The balance is always the sum of the entries, so it can't drift.
+//
+// Two ways to pay (partner.billing.mode, set by an admin):
+//   prepaid  (default) the merchant tops up first (online in the portal,
+//            services/partner/payment.service.js). Each new live order must
+//            fit in the balance left after the fees of orders in progress,
+//            else 402 INSUFFICIENT_BALANCE. Riderr is never owed money.
+//   postpaid the merchant pays afterwards, up to billing.creditLimit
+//            (0 = no limit), else 402 CREDIT_LIMIT_REACHED.
+// Either way the fee is entered when the delivery is delivered, and online
+// payments are entered automatically as settlements.
 // Failed deliveries are not charged automatically (no rule decided yet); an
 // admin can add an adjustment.
 import mongoose from "mongoose";
 import PartnerLedgerEntry from "../../models/partnerLedger.model.js";
+import PartnerInvoice from "../../models/partnerInvoice.model.js";
+import { nextPeriodEnd } from "./billingPeriods.js";
 import Delivery from "../../models/delivery.models.js";
 import { MerchantError, pageParams, pagination } from "./common.js";
 
@@ -68,16 +80,68 @@ export const getOpenExposure = async (partnerId) => {
   return { amount: r?.total || 0, count: r?.count || 0 };
 };
 
+export const billingMode = (partner) => (partner.billing?.mode === "postpaid" ? "postpaid" : "prepaid");
+
+const round2 = (n) => Math.round(n * 100) / 100;
+
+/** Postpaid: invoices still to pay, and the current period so far. */
+const postpaidSummary = async (partner) => {
+  const period = partner.billing?.period || "monthly";
+  const [openInvoices, [current]] = await Promise.all([
+    PartnerInvoice.find({ partnerId: partner._id, status: "open" }).select("total amountPaid dueDate").lean(),
+    PartnerLedgerEntry.aggregate([
+      { $match: { partnerId: oid(partner._id), invoiceId: null, type: { $in: ["delivery_fee", "cancellation_fee", "adjustment"] }, createdAt: { $gte: partner.billing?.postpaidSince || new Date(0) } } },
+      { $group: { _id: null, total: { $sum: "$amount" }, deliveries: { $sum: { $cond: [{ $eq: ["$type", "delivery_fee"] }, 1, 0] } } } },
+    ]),
+  ]);
+  const due = (i) => Math.max(0, i.total - (i.amountPaid || 0));
+  const now = new Date();
+  return {
+    period,
+    paymentTermsDays: partner.billing?.paymentTermsDays ?? 7,
+    currentPeriod: { charges: round2(current?.total || 0), deliveries: current?.deliveries || 0, invoiceOn: nextPeriodEnd(period) },
+    invoicesDue: round2(openInvoices.reduce((s, i) => s + due(i), 0)),
+    overdue: round2(openInvoices.filter((i) => new Date(i.dueDate) < now).reduce((s, i) => s + due(i), 0)),
+    openInvoices: openInvoices.length,
+  };
+};
+
 /** Everything the portal and admins show about a merchant's money. */
 export const getBillingSummary = async (partner) => {
   const [balance, open] = await Promise.all([getBalance(partner._id), getOpenExposure(partner._id)]);
   const creditLimit = partner.billing?.creditLimit || 0;
+  const mode = billingMode(partner);
   return {
+    ...(mode === "postpaid" ? { postpaid: await postpaidSummary(partner) } : {}),
+    mode,
     ...balance,
+    // Prepaid: money paid in and not yet used (negative = the merchant owes).
+    balance: round2(-balance.owed),
+    // Prepaid: what new orders can still use, after reserving the fees of orders in progress.
+    available: mode === "prepaid" ? round2(Math.max(0, -balance.owed - open.amount)) : null,
     inProgress: { orders: open.count, fees: open.amount },
-    creditLimit,
-    creditAvailable: creditLimit > 0 ? Math.max(0, creditLimit - balance.owed - open.amount) : null,
+    creditLimit: mode === "postpaid" ? creditLimit : 0,
+    creditAvailable: mode === "postpaid" && creditLimit > 0 ? Math.max(0, creditLimit - balance.owed - open.amount) : null,
   };
+};
+
+/** Refuse a new live order the merchant can't pay for (prepaid balance or credit limit). */
+export const assertCanPay = async (partner, newFee) => {
+  if (billingMode(partner) === "prepaid") {
+    const [{ owed }, open] = await Promise.all([getBalance(partner._id), getOpenExposure(partner._id)]);
+    const available = round2(-owed - open.amount);
+    if (available < newFee) {
+      throw new MerchantError(402, "INSUFFICIENT_BALANCE", "Your Riderr balance is too low for this delivery. Top up in the developer portal, then try again.", {
+        balance: round2(-owed),
+        inProgressFees: open.amount,
+        available: Math.max(0, available),
+        fee: newFee,
+        topUpNeeded: Math.ceil(newFee - Math.max(0, available)),
+      });
+    }
+    return;
+  }
+  return assertWithinCreditLimit(partner, newFee);
 };
 
 /** Refuse a new live order that would go past the merchant's credit limit. */

@@ -15,7 +15,7 @@ import {
   signupMerchant, loadMerchant, getAccount, updateAccount, getKeys, rollKey,
   listLocations, addLocation, updateLocation, deleteLocation,
   getWebhooks, setWebhook, rollWebhookSecret, testWebhook, getWebhookEvents, postResendEvent,
-  getDeliveries, getDelivery, getDeliveryCodes, postCancelDelivery, postQuote, getBilling, getLedger, getSettlement, putSettlement, deleteSettlement, getSettlementRecords,
+  getDeliveries, getDelivery, getDeliveryCodes, postCancelDelivery, postQuote, getBilling, getLedger, postPayment, getPayments, getPaymentStatus, getCommission, putCommission, getMerchantRates, getInvoices, getInvoiceById,
 } from "../controllers/merchantPortal.controller.js";
 
 const router = express.Router();
@@ -72,6 +72,9 @@ router.post("/webhooks/:mode/secret", rollWebhookSecret);
 router.post("/webhooks/:mode/test", testWebhook);
 
 router.post("/quotes", postQuote);
+router.get("/pricing", getMerchantRates);
+router.get("/commission", getCommission);
+router.put("/commission", putCommission);
 
 router.get("/deliveries", getDeliveries);
 router.get("/deliveries/:deliveryId", getDelivery);
@@ -80,11 +83,11 @@ router.post("/deliveries/:deliveryId/cancel", postCancelDelivery);
 
 router.get("/billing", getBilling);
 router.get("/billing/ledger", getLedger);
-
-router.get("/settlement", getSettlement);
-router.put("/settlement", putSettlement);
-router.delete("/settlement", deleteSettlement);
-router.get("/settlements", getSettlementRecords);
+router.get("/billing/invoices", getInvoices);
+router.get("/billing/invoices/:invoiceId", getInvoiceById);
+router.post("/billing/payments", postPayment);
+router.get("/billing/payments", getPayments);
+router.get("/billing/payments/:reference", getPaymentStatus);
 
 router.use((req, res) => res.status(404).json({ success: false, code: "NOT_FOUND", message: `No portal endpoint ${req.method} ${req.originalUrl}` }));
 router.use(merchantErrorHandler);

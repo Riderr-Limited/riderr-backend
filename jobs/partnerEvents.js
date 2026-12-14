@@ -3,18 +3,21 @@
 //   - every 5 s: bring every open live merchant order up to date (webhook
 //     events, finishing delivered orders, the merchant's balance);
 //   - every 5 s: send due webhooks, with retries;
-//   - hourly: remind admins of split fees not yet seen on Riderr's bank statement;
+//   - every 30 s: confirm merchants' online payments the webhook missed;
+//   - hourly: postpaid invoices at the end of each period, overdue reminders;
 //   - a change stream, so updates normally go out within a second.
 // All of it is safe on several servers. See services/partner/events.service.js.
 import cron from "node-cron";
 import Partner from "../models/partner.model.js";
 import { syncOpenPartnerDeliveries, watchPartnerDeliveries } from "../services/partner/events.service.js";
 import { processWebhookQueue } from "../services/partner/webhook.service.js";
-import { alertOverdue } from "../services/partner/settlement.service.js";
+import { checkPendingPayments } from "../services/partner/payment.service.js";
+import { runInvoicing } from "../services/partner/invoice.service.js";
 
 let syncing = false;
 let sending = false;
-let reconciling = false;
+let checkingPayments = false;
+let invoicing = false;
 
 const startPartnerEventsJob = () => {
   // The old Partner API's indexes (apiKey, unique contactEmail) would block
@@ -46,16 +49,32 @@ const startPartnerEventsJob = () => {
     }
   });
 
-  // Remind admins of split fees not yet matched to Riderr's bank statement.
-  cron.schedule("17 * * * *", async () => {
-    if (reconciling) return;
-    reconciling = true;
+  // Merchants' online payments: confirm any the Flutterwave webhook missed.
+  cron.schedule("*/30 * * * * *", async () => {
+    if (checkingPayments) return;
+    checkingPayments = true;
     try {
-      await alertOverdue();
+      const r = await checkPendingPayments();
+      if (r.confirmed) console.log(` Merchant payments: ${r.confirmed} confirmed by the background check`);
     } catch (e) {
-      console.error(" Merchant settlement reminder error:", e.message);
+      console.error(" Merchant payment check job error:", e.message);
     } finally {
-      reconciling = false;
+      checkingPayments = false;
+    }
+  });
+
+  // Postpaid invoices: hourly, so an invoice goes out within an hour of the
+  // period ending (00:00 Lagos time), and overdue reminders follow.
+  cron.schedule("5 * * * *", async () => {
+    if (invoicing) return;
+    invoicing = true;
+    try {
+      const r = await runInvoicing();
+      if (r.issued || r.failed) console.log(` Merchant invoices: ${r.issued} issued, ${r.failed} failed`);
+    } catch (e) {
+      console.error(" Merchant invoicing job error:", e.message);
+    } finally {
+      invoicing = false;
     }
   });
 

@@ -16,10 +16,14 @@ import {
   activatePartner,
   setCreditLimit,
   setBilling,
-  getSettlements,
-  getSettlementsSummary,
-  postResolveMany,
-  patchSettlement,
+  getInvoices,
+  getInvoiceById,
+  getPartnerInvoices,
+  postPartnerInvoice,
+  getPricing,
+  patchPricing,
+  getPricingPreview,
+  getPartnerPayments,
   getPartnerLedger,
   addSettlement,
   addAdjustment,
@@ -35,10 +39,11 @@ router.use(authenticate, adminOnly);
 
 router.get("/", listPartners);
 router.get("/billing/summary", getBillingOverview);
-router.get("/settlements", getSettlements);
-router.get("/settlements/summary", getSettlementsSummary);
-router.post("/settlements/resolve", postResolveMany);
-router.patch("/settlements/:settlementId", patchSettlement);
+router.get("/pricing", getPricing);
+router.patch("/pricing", patchPricing);
+router.get("/pricing/preview", getPricingPreview);
+router.get("/invoices", getInvoices);
+router.get("/invoices/:invoiceId", getInvoiceById);
 router.get("/:partnerId", getPartner);
 router.patch("/:partnerId/approve", approvePartner);
 router.patch("/:partnerId/reject", rejectPartner);
@@ -46,6 +51,9 @@ router.patch("/:partnerId/suspend", suspendPartner);
 router.patch("/:partnerId/activate", activatePartner);
 router.patch("/:partnerId/credit-limit", setCreditLimit);
 router.patch("/:partnerId/billing", setBilling);
+router.get("/:partnerId/invoices", getPartnerInvoices);
+router.post("/:partnerId/invoices", postPartnerInvoice);
+router.get("/:partnerId/payments", getPartnerPayments);
 router.get("/:partnerId/ledger", getPartnerLedger);
 router.post("/:partnerId/settlements", addSettlement);
 router.post("/:partnerId/adjustments", addAdjustment);

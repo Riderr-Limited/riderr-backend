@@ -4,7 +4,7 @@
 
 With the Merchant API, your shoppers pay once, on your site, for their goods and the delivery together. Your site asks Riderr for the delivery fee while the shopper enters their address, adds it to the order total, and sends Riderr the order once it's paid. Riderr's riders pick it up from you and deliver it. Your system gets an update at each step.
 
-**Riderr's fee is paid by your payment gateway, automatically.** When the shopper pays on your Paystack or Flutterwave checkout, the payment is split: the delivery fee goes straight to Riderr's bank account and the rest to yours (see [Paying Riderr: split payments](#9-paying-riderr-split-payments)).
+You keep the money your shopper pays you, including the delivery fee and any commission you add on top. You pay Riderr either **prepaid** (from a wallet you top up) or **postpaid** (an invoice each billing period), as agreed with Riderr (see [Billing](#9-billing)).
 
 > **Riderr developers:** how to test this feature is in [TESTING.md](TESTING.md).
 
@@ -18,7 +18,7 @@ With the Merchant API, your shoppers pay once, on your site, for their goods and
 6. [Step 3: follow the delivery](#6-step-3-follow-the-delivery)
 7. [Cancelling](#7-cancelling)
 8. [Test mode](#8-test-mode)
-9. [Paying Riderr: split payments](#9-paying-riderr-split-payments)
+9. [Billing](#9-billing)
 10. [Error codes](#10-error-codes)
 11. [Going live checklist](#11-going-live-checklist)
 
@@ -30,12 +30,10 @@ With the Merchant API, your shoppers pay once, on your site, for their goods and
  Shopper on your site                Your server                       Riderr
  ────────────────────                ───────────                       ──────
  enters delivery address  ──────▶  POST /quotes  ────────────────▶  prices the trip
-                                                 ◀────────────────  quoteId + fee + how to split
+                                                 ◀────────────────  quoteId + fee (valid 24 h)
  sees goods + delivery    ◀──────  adds fee to the total
- pays once (your gateway) ──────▶  gateway splits: fee to Riderr's
-                                   bank, the rest to you
-                                   POST /deliveries { quoteId,
-                                     payment.reference } ─────────▶  finds a rider nearby
+ pays you once            ──────▶  payment confirmed
+                                   POST /deliveries { quoteId } ──▶  finds a rider nearby
                                                  ◀────────────────  delivery + handover codes
                                                  ◀── webhooks ────  assigned, picked_up, delivered...
 ```
@@ -57,7 +55,7 @@ Everything below is done in the **Riderr developer portal**.
 3. **Create a test key** (`sk_test_...`) and start building. Test mode is free and never sends real riders (see [Test mode](#8-test-mode)).
 4. **Set a test webhook URL.** You get a signing secret once: store it next to your key.
 5. **Wait for approval.** Riderr reviews your business and approves it.
-6. **Set up split payments:** in your Paystack or Flutterwave dashboard, add a subaccount with Riderr's bank account (shown in the portal under Settlement), then save its code in the portal.
+6. **Prepaid:** top up your wallet in the portal (Billing). Live deliveries are paid from it. **Postpaid:** nothing to do now; you'll get an invoice at the end of each billing period.
 7. **Go live.** Create your live key (`sk_live_...`) and set your live webhook URL.
 
 ---
@@ -128,7 +126,8 @@ POST /quotes
     "lat": 6.4474,
     "lng": 3.4706
   },
-  "item": { "type": "parcel", "weight": 2 }
+  "item": { "type": "parcel", "weight": 2 },
+  "commission": { "type": "fixed", "value": 300 }
 }
 ```
 
@@ -138,8 +137,9 @@ POST /quotes
 | `pickup` | No | Instead of `pickupLocationId`, for a one-off pickup: `{ name?, address, lat, lng, phone, contactName?, instructions? }`. Useful for marketplaces where each seller ships from their own address |
 | `dropoff.address` | Yes | The address as the shopper typed it. The rider sees it |
 | `dropoff.lat`, `dropoff.lng` | Strongly recommended | From your map picker or address autocomplete (e.g. Google Places). Without them, Riderr looks the address up, which is less accurate and may fail with `ADDRESS_NOT_FOUND` |
-| `item.type` | No | `parcel` (default), `document`, `fragile`, `electronic`, `perishable` or `furniture`. Some types add a small surcharge |
+| `item.type` | No | `parcel` (default), `document`, `fragile`, `electronic`, `perishable` or `furniture`. Some types add a surcharge. Any other value: `400 VALIDATION_FAILED` |
 | `item.weight` | No | In kg. Default 1 |
+| `commission` | No | Your own commission on top of Riderr's fee, for this quote only: `{ "type": "fixed", "value": 300 }` (naira), `{ "type": "percent", "value": 10 }` (% of Riderr's fee) or `{ "type": "none" }`. Leave it out to use the commission set in the portal |
 
 **Response (201):**
 
@@ -152,8 +152,11 @@ POST /quotes
     "fee": {
       "amount": 1630,
       "currency": "NGN",
-      "breakdown": { "baseFare": 200, "distanceFare": 1386.5, "weightFare": 40, "itemSurcharge": 0 }
+      "breakdown": { "baseFare": 200, "distanceFare": 1386.5, "weightFare": 40, "itemSurcharge": 0, "minimumApplied": false }
     },
+    "merchantCommission": { "type": "fixed", "value": 300, "amount": 300 },
+    "shopperTotal": 1930,
+    "pricingMethod": "haversine",
     "distanceKm": 27.7,
     "estimatedDurationMin": 54,
     "pickup": { "pickupLocationId": "6b1c...", "name": "Ikeja store", "address": "1 Allen Avenue, Ikeja, Lagos", "lat": 6.6018, "lng": 3.3515 },
@@ -162,27 +165,16 @@ POST /quotes
     "expiresAt": "2026-12-13T10:15:00.000Z",
     "used": false,
     "deliveryId": null,
-    "createdAt": "2026-12-12T10:15:00.000Z",
-    "settlement": {
-      "gateway": "paystack",
-      "subaccount": "ACCT_8f4s1eq7ml6rlzj",
-      "riderrAmount": 1630,
-      "riderrAmountKobo": 163000,
-      "bearer": "account",
-      "note": "..."
-    }
+    "createdAt": "2026-12-12T10:15:00.000Z"
   }
 }
 ```
 
-`settlement` tells your checkout how to split the shopper's payment so Riderr gets exactly this fee ([section 9](#9-paying-riderr-split-payments)). It's `null` until you set up split payments in the portal.
-
 **What to do with it:**
-- **Show `fee.amount`** as the delivery line of the order, and add it to the total.
+- **Show `shopperTotal`** as the delivery line of the order, and add it to the total. It's Riderr's fee (`fee.amount`, what Riderr charges you) plus your commission (`merchantCommission.amount`, which you keep).
 - **Save `quoteId` with the order.** You need it in step 2.
-- **Split the payment** as `settlement` says when the shopper pays ([section 9](#9-paying-riderr-split-payments)).
 - **Validity:** a quote lasts **24 hours** (`expiresAt`) and can be used for **one** order. If the shopper changes the address, get a new quote.
-- **Pricing:** fees use road distance, exactly as in the Riderr app. Pickup and drop-off must be at least 100 m apart (`LOCATIONS_TOO_CLOSE`), and at most 100 km by road.
+- **Pricing:** Riderr's fee = base fare + price per km × distance + price per kg + item surcharge, with a minimum fare. The distance is the straight line between pickup and drop-off (`distanceKm`). Riderr sets the rates; the portal shows the current ones. Pickup and drop-off must be at least 100 m apart (`LOCATIONS_TOO_CLOSE`), and at most 100 km (`DISTANCE_TOO_LONG`).
 
 `GET /quotes/:quoteId` returns a quote again.
 
@@ -190,7 +182,7 @@ POST /quotes
 
 ## 5. Step 2: send the paid order
 
-Once the shopper has paid, send the order with the payment's reference. Send it **from your payment-confirmed handler**, not before.
+Once the shopper has paid you, send the order. Send it **from your payment-confirmed handler**, not before.
 
 ```http
 POST /deliveries
@@ -200,7 +192,6 @@ Idempotency-Key: ORD-1001
 ```json
 {
   "quoteId": "6b1d2e...",
-  "payment": { "reference": "T685312322670591" },
   "merchantOrderRef": "ORD-1001",
   "recipient": { "name": "Chidi Okafor", "phone": "08077777777" },
   "item": { "description": "2 dresses, 1 handbag", "value": 45000 },
@@ -213,7 +204,6 @@ Idempotency-Key: ORD-1001
 |---|---|---|
 | `Idempotency-Key` header | Yes | A key that is unique to this order. Your order ID is ideal. If the request times out, send it again with the same key: you get the same delivery back (`200`, `idempotentReplay: true`), never a second one |
 | `quoteId` | Yes | From step 1. The pickup, drop-off and fee all come from the quote |
-| `payment.reference` | Recommended | The reference of the shopper's payment on your gateway (Paystack `reference`, Flutterwave `tx_ref`). Riderr uses it to match the fee with what reaches its bank account. One payment reference can be used for one delivery only |
 | `recipient.name`, `recipient.phone` | Yes | The person receiving the parcel. Riderr texts them the drop-off code |
 | `merchantOrderRef` | No | Your own order number. It's shown on webhooks and lists, and you can search by it |
 | `item.description` | No | What the rider is carrying |
@@ -373,6 +363,7 @@ Please poll no more than once a minute per delivery.
   "livemode": true,
   "status": "assigned",
   "fee": { "amount": 1630, "currency": "NGN" },
+  "merchantCommission": 300,
   "pickup": { "name": "Ikeja store", "address": "1 Allen Avenue, Ikeja, Lagos", "lat": 6.6018, "lng": 3.3515, "phone": "08031112222", "instructions": null },
   "dropoff": { "name": "Chidi Okafor", "address": "12 Admiralty Way, Lekki Phase 1, Lagos", "lat": 6.4474, "lng": 3.4706, "phone": "08077777777", "instructions": "Blue gate" },
   "recipient": { "name": "Chidi Okafor", "phone": "08077777777" },
@@ -398,6 +389,7 @@ Please poll no more than once a minute per delivery.
 }
 ```
 
+- `fee.amount` is Riderr's fee; `merchantCommission` is your own commission from the quote (Riderr doesn't charge it).
 - `rider` is `null` until a rider accepts, and again if they drop out.
 - `rider.location` is filled in by `GET /deliveries/:id` only.
 - `cancellation`: `{ by: "merchant" | "riderr", reason, fee }` once the delivery is cancelled.
@@ -422,7 +414,7 @@ Cancelling costs the same as it does for customers in the Riderr app:
 | After a rider is `assigned` | 10% of the delivery fee |
 | After `picked_up` | 20% of the delivery fee. Contact Riderr to arrange the parcel's return |
 
-A delivery that is `delayed`, `delivered`, `cancelled` or `failed` can't be cancelled (`409 CANNOT_CANCEL`). The response is the updated delivery, and `cancellation.fee` shows any fee, which is added to your [billing](#9-paying-riderr-split-payments). If the status changed while you were cancelling, you get `409 STATUS_CHANGED`; get the delivery again and decide.
+A delivery that is `delayed`, `delivered`, `cancelled` or `failed` can't be cancelled (`409 CANNOT_CANCEL`). The response is the updated delivery, and `cancellation.fee` shows any fee, which is added to your [balance](#9-billing). If the status changed while you were cancelling, you get `409 STATUS_CHANGED`; get the delivery again and decide.
 
 You refund your shopper yourself, as you collected their payment.
 
@@ -460,62 +452,28 @@ Cancel test deliveries with the normal cancel endpoint. A step that doesn't fit 
 
 ---
 
-## 9. Paying Riderr: split payments
+## 9. Billing
 
-Riderr's delivery fee is taken from the shopper's payment by **your own payment gateway** (Paystack or Flutterwave), which pays it straight into Riderr's bank account. You never send Riderr money for deliveries, and Riderr never needs your gateway keys.
+You collect the delivery fee (and your commission) from your shopper with the rest of the order. You pay Riderr only its fee, in one of two ways. Riderr sets which one applies to your business; the portal shows it.
 
-### Set up (once)
+### Riderr Prepaid
 
-1. In the developer portal, open **Settlement**. It shows Riderr's bank account.
-2. In your **Paystack** dashboard (Settings → Subaccounts) or **Flutterwave** dashboard (Subaccounts), add a subaccount with Riderr's bank account. Name it "Riderr Deliveries".
-3. Copy its code (Paystack `ACCT_...`, Flutterwave `RS_...`) and save it in the portal with your gateway.
+You fund your delivery wallet before sending orders.
+- **Top up** any time in the portal (Billing → Top up), by card, bank transfer or USSD. The wallet updates as soon as the payment is confirmed.
+- **Each successful delivery is deducted automatically.** When you send an order, its fee is set aside; it's deducted when the delivery is delivered. If it's cancelled or fails, the fee is freed again, minus any [cancellation fee](#7-cancelling).
+- **Not enough balance:** new live orders are refused with `402 INSUFFICIENT_BALANCE`, which includes `available`, `fee` and `topUpNeeded`. Quotes keep working, so check for this code and alert your team, rather than failing checkout silently.
+- The portal shows your balance and every transaction as it happens.
 
-Until this is done, live orders are refused with `402 SETTLEMENT_NOT_SET_UP`.
+### Riderr Postpaid
 
-### At checkout
+You send deliveries without paying upfront.
+- **Riderr records each charge** as it happens: the fee when a delivery is delivered, and any cancellation fee.
+- **At the end of each billing period** (weekly or monthly, as agreed) you get an **invoice** for the period's charges, by email and in the portal, due a set number of days later (e.g. 7).
+- **Pay the invoice** in the portal (Billing → Invoices → Pay), by card, bank transfer or USSD, or by bank transfer to Riderr. Payments are applied to your oldest invoice first.
+- **Overdue invoice:** new live orders are refused with `402 INVOICE_OVERDUE` (`invoiceNumber`, `amountDue`, `dueDate` included) until it's paid. Riderr may also set a credit limit: `402 CREDIT_LIMIT_REACHED` once you reach it.
+- The portal shows your charges this period, your invoices and what's outstanding.
 
-Each quote's `settlement` says how to split. Use the quote the shopper is paying for.
-
-**Paystack** (amounts in kobo):
-
-```js
-await paystack.post("/transaction/initialize", {
-  email: shopper.email,
-  amount: orderTotalKobo,                                   // goods + delivery fee
-  subaccount: quote.settlement.subaccount,                  // Riderr
-  transaction_charge: orderTotalKobo - quote.settlement.riderrAmountKobo, // what you keep
-  bearer: "account",                                        // you pay Paystack's fee
-  reference: "ORD-1001-PAY",
-});
-```
-
-**Flutterwave** (pass the subaccounts exactly as given):
-
-```js
-await flw.post("/payments", {
-  tx_ref: "ORD-1001-PAY",
-  amount: orderTotal,                                       // naira
-  currency: "NGN",
-  subaccounts: quote.settlement.subaccounts,                // [{ id, transaction_charge_type: "flat_subaccount", transaction_charge: fee }]
-  customer: { email: shopper.email },
-  redirect_url: "https://your-shop.example.com/paid",
-});
-```
-
-Once the payment succeeds, send the order with `payment.reference` ([step 2](#5-step-2-send-the-paid-order)). Riderr finds a rider straight away.
-
-### After the order
-
-- **Settlement:** your gateway pays Riderr's share to Riderr's bank on its normal schedule. Riderr matches each fee with its bank statement; the portal's **Settlements** list shows each delivery's fee and whether it has been confirmed.
-- **If a fee never arrives** (for example, a payment wasn't split), Riderr adds it to what you owe in the portal's billing.
-- **Cancelling:** you refund your shopper yourself. Riderr keeps the [cancellation fee](#7-cancelling), if any, and owes you back the rest of the delivery fee; it shows as a credit in the portal's billing.
-- **Riders** are paid by Riderr as for any delivery.
-
-### Billing instead (by agreement)
-
-Riderr can agree to bill some businesses instead, for example while they set up split payments. Then live orders are accepted without a split, their fees are added to what you owe, and you pay Riderr by bank transfer. New orders are refused with `402 CREDIT_LIMIT_REACHED` once you reach your credit limit.
-
-**Failed deliveries:** what is charged for a failed delivery isn't settled yet. Riderr will contact you about each one.
+**Test mode** is never billed. **Failed deliveries:** what is charged for a failed delivery isn't settled yet. For now none is charged automatically, and Riderr will contact you about each one.
 
 ---
 
@@ -532,14 +490,14 @@ Riderr can agree to bill some businesses instead, for example while they set up 
 | 400 | `QUOTE_REQUIRED`, `QUOTE_MODE_MISMATCH` | No `quoteId`, or a test quote used with a live key (or the other way round) |
 | 400 | `IDEMPOTENCY_KEY_REQUIRED`, `IDEMPOTENCY_KEY_INVALID` | Missing or malformed `Idempotency-Key` header |
 | 401 | `API_KEY_REQUIRED`, `INVALID_API_KEY` | No key, or a wrong or replaced key |
-| 402 | `SETTLEMENT_NOT_SET_UP` | Set up split payments in the portal (Settlement) |
-| 402 | `CREDIT_LIMIT_REACHED` | Billed businesses only: pay your balance to send more orders (`owed`, `inProgressFees`, `creditLimit` included) |
+| 402 | `INSUFFICIENT_BALANCE` | Prepaid: top up your wallet to send more orders (`balance`, `inProgressFees`, `available`, `fee`, `topUpNeeded` included) |
+| 402 | `INVOICE_OVERDUE` | Postpaid: an invoice is past its due date. Pay it in the portal (`invoiceId`, `invoiceNumber`, `amountDue`, `dueDate` included) |
+| 402 | `CREDIT_LIMIT_REACHED` | Postpaid: you've reached your credit limit. Pay what you owe (`owed`, `inProgressFees`, `creditLimit` included) |
 | 403 | `LIVE_NOT_APPROVED` | Live key used before Riderr approved your business |
 | 403 | `MERCHANT_SUSPENDED`, `MERCHANT_REJECTED` | Account stopped; contact Riderr |
 | 403 | `TEST_MODE_ONLY` | Simulate called with a live key |
 | 404 | `PICKUP_LOCATION_NOT_FOUND`, `QUOTE_NOT_FOUND`, `DELIVERY_NOT_FOUND`, `NOT_FOUND` | Not found (or belongs to the other mode) |
 | 409 | `QUOTE_ALREADY_USED` | The quote was used for another order (`deliveryId` included) |
-| 409 | `PAYMENT_ALREADY_USED` | That `payment.reference` was already used for another delivery (`deliveryId` included) |
 | 409 | `IDEMPOTENCY_KEY_REUSED` | The key was used for an order with a different quote |
 | 409 | `CANNOT_CANCEL`, `STATUS_CHANGED`, `INVALID_TRANSITION` | The delivery's status doesn't allow it |
 | 410 | `QUOTE_EXPIRED` | Older than 24 hours: get a new quote |
@@ -552,10 +510,9 @@ Riderr can agree to bill some businesses instead, for example while they set up 
 ## 11. Going live checklist
 
 - [ ] Quotes are requested from your **server**, and requested again when the address changes.
-- [ ] Riderr's subaccount is added on your gateway and saved in the portal, and your checkout splits each payment as the quote's `settlement` says.
-- [ ] The order is sent only **after** payment is confirmed, with `payment.reference` and your order ID as the `Idempotency-Key`.
-- [ ] `QUOTE_EXPIRED` is handled: re-quote and ask the shopper to confirm.
-- [ ] One real live payment checked in your gateway dashboard before launch: Riderr's subaccount got exactly the delivery fee.
+- [ ] The order is sent only **after** payment is confirmed, with your order ID as the `Idempotency-Key`.
+- [ ] `QUOTE_EXPIRED` (re-quote and ask the shopper to confirm) and `INSUFFICIENT_BALANCE` / `CREDIT_LIMIT_REACHED` (alert your team to top up) are handled.
+- [ ] Your Riderr balance is topped up, with someone watching it.
 - [ ] The pickup code reaches the staff who hand over parcels.
 - [ ] Your webhook endpoint checks the signature, answers fast, and ignores duplicate `id`s.
 - [ ] You've run a full test delivery: `assigned`, `picked_up`, `delivered`, plus a cancellation.

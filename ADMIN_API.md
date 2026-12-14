@@ -844,15 +844,19 @@ Counts per collection: `{ users, drivers, companies, deliveries, payments, suppo
 
 Online shops that send deliveries from their own website through the [Merchant API](MERCHANT_API.md). They sign up themselves in the developer portal and can use test mode straight away. **An admin approves them before they can send real (live) deliveries.**
 
-**How money works:** the shopper pays the merchant on the merchant's own Paystack or Flutterwave checkout, and **the gateway splits the payment**: Riderr's delivery fee goes to a subaccount the merchant added with Riderr's bank account (`RIDERR_SETTLEMENT_*`), and the gateway pays it into Riderr's bank. The merchant saves the subaccount code in the developer portal; no gateway keys are involved. Each split-paid delivery gets a settlement record, which you confirm against Riderr's bank statement.
+**How money works:** the merchant collects the delivery fee (plus its own commission, which Riderr doesn't touch) from its shopper with the goods. Riderr gets its fee in one of two ways (`billingMode`):
+- **Prepaid** (`prepaid`, the default): the merchant funds its delivery wallet online in the developer portal (Flutterwave checkout) **before** sending live orders. Each order must fit in what's left of the balance after the fees of its orders in progress, otherwise it's refused (`402 INSUFFICIENT_BALANCE`). Riderr is never owed money.
+- **Postpaid** (`postpaid`): the merchant sends deliveries without paying upfront. Charges are recorded as they happen, and at the end of each billing period (`billingPeriod`: weekly Monday-Sunday, or monthly; Lagos time) an **invoice** is issued automatically, due `paymentTermsDays` later (default 7). While an invoice is overdue, new live orders are refused (`402 INVOICE_OVERDUE`). The merchant is emailed when an invoice is issued and once when it becomes overdue. Optional credit limit on top. Use it for merchants you trust.
 
-Merchants without a split can send live orders only if you allow billing (`allowBilled`): their fees go on the ledger and they pay you by transfer. The ledger, for each merchant:
+**Pricing:** merchant deliveries are priced with their own rates, not the customer app's: straight-line (Haversine) km between pickup and drop-off, with rates you set ([Merchant pricing](#merchant-pricing)).
+
+Riderr keeps a ledger for each merchant (the same in both modes):
 - **Delivery fee:** added when a delivery is delivered.
 - **Cancellation fee:** added when the merchant cancels after a rider was assigned. It's 10% of the fee, or 20% after pickup, the customer app's rule. Admin cancellations of merchant orders follow the same rule.
-- **Settlement:** a payment from the merchant. Split-paid deliveries add one automatically when the order is accepted, so they never add to `owed`; if the fee never arrives, writing it off bills it back (below). A cancelled split delivery leaves `owed` negative: Riderr owes the merchant the fee minus the cancellation fee. Pay it back, then add a positive adjustment.
+- **Settlement:** a payment from the merchant. **Online payments from the portal are added automatically** once Flutterwave confirms them (by the webhook, or by a background check every 30 seconds if the webhook is missed). Record a bank transfer yourself.
 - **Adjustment:** a correction you add.
 
-**Riders are paid as for any delivery,** as soon as the drop-off code is checked: there's no shopper confirmation step. For split-paid deliveries the shopper's payment already paid Riderr. For billed merchants Riderr pays riders before the merchant pays Riderr, and the credit limit caps that exposure.
+**Riders are paid as for any delivery,** as soon as the drop-off code is checked: there's no shopper confirmation step. With `prepaid` the merchant has already paid; with `postpaid` Riderr pays riders before the merchant pays Riderr, and the credit limit caps that exposure.
 
 Merchant deliveries are normal deliveries: they appear in [Deliveries](#7-deliveries) with `source=partner_api`, `partnerId` and `partnerOrderRef`, and can be assigned, reassigned and cancelled there. Their payment has `paymentMethod: "merchant_billed"`. They never enter the refund queue, because Riderr didn't take the shopper's money. Correct the merchant's balance with an adjustment instead.
 
@@ -866,9 +870,9 @@ Merchants, newest first, each with `owed`. `status`: `pending_review`, `active`,
 
 The merchant's details as in the portal, plus:
 - `owner`: the portal login (`name`, `email`, `phone`, `emailVerified`, `lastLoginAt`);
-- `settlement`: the split setup (`connected`, `gateway`, `subaccountCode`, `connectedAt`);
-- `allowBilled`: whether live orders without a split are accepted and billed;
-- `billing`: `owed`, `totals`, `inProgress`, `creditLimit`, `creditAvailable`;
+- `billingMode`: `prepaid` or `postpaid`; `billingPeriod` (`weekly`/`monthly`) and `paymentTermsDays` for postpaid;
+- `commission`: the merchant's own commission setting (`type`, `value`);
+- `billing`: `mode`, `owed`, `balance` (prepaid money not yet used, = −`owed`), `available` (prepaid: what new orders can use), `totals`, `inProgress`, `creditLimit`, `creditAvailable`, and for postpaid `postpaid: { period, paymentTermsDays, currentPeriod: { charges, deliveries, invoiceOn }, invoicesDue, overdue, openInvoices }`;
 - `lastUsedAt` and `requestCount` for the API.
 
 Check `businessAddress`, `cacNumber` and `website` before approving.
@@ -877,46 +881,67 @@ Check `businessAddress`, `cacNumber` and `website` before approving.
 
 | Endpoint | Body | Effect |
 |---|---|---|
-| `PATCH /:partnerId/approve` | `{ allowBilled?, creditLimit?, note? }` | `active`: live keys can be created. The merchant is notified and emailed. `allowBilled` (default `false`): accept live orders without a gateway split and bill them |
+| `PATCH /:partnerId/approve` | `{ billingMode?, billingPeriod?, paymentTermsDays?, creditLimit?, note? }` | `active`: live keys can be created. The merchant is notified and emailed (told to top up if prepaid, or its invoice period if postpaid). `billingMode` defaults to `prepaid` |
 | `PATCH /:partnerId/reject` | `{ reason }` (required, the merchant sees it) | `rejected`: no API access in either mode |
 | `PATCH /:partnerId/suspend` | `{ reason }` (required) | `suspended`: both modes stop at once. Deliveries already sent carry on |
 | `PATCH /:partnerId/activate` | `{ note? }` | Undoes a suspension or rejection |
-| `PATCH /:partnerId/billing` | `{ allowBilled?, creditLimit? }` | Turn billing on or off, and/or set the credit limit. Returns `{ allowBilled, ...billing }` |
-| `PATCH /:partnerId/credit-limit` | `{ creditLimit }` | In naira; `0` = no limit. Once what the merchant owes plus the fees of its deliveries in progress would pass the limit, new orders get `402 CREDIT_LIMIT_REACHED` |
+| `PATCH /:partnerId/billing` | `{ billingMode?, billingPeriod?, paymentTermsDays?, creditLimit? }` | `billingMode`: `prepaid` or `postpaid`. `billingPeriod`: `weekly` or `monthly` (default). `paymentTermsDays`: 0 to 90 (default 7). Switching to postpaid starts invoicing from that moment. Returns `{ billingMode, billingPeriod, paymentTermsDays, ...billing summary }` |
+| `PATCH /:partnerId/credit-limit` | `{ creditLimit }` | Postpaid only. In naira; `0` = no limit. Once what the merchant owes plus the fees of its deliveries in progress would pass the limit, new orders get `402 CREDIT_LIMIT_REACHED` |
 
 ### Money
 
 | Endpoint | Body | Notes |
 |---|---|---|
-| `GET /admin/partners/billing/summary` | | `totalOwed`, `merchantsOwing`, and `merchants: [{ partnerId, businessName, status, owed, creditLimit, lastEntryAt }]`, most owed first |
+| `GET /admin/partners/billing/summary` | | `totalOwed`, `merchantsOwing`, and `merchants: [{ partnerId, businessName, status, owed, billingMode, creditLimit, lastEntryAt }]`, most owed first. A negative `owed` is a prepaid balance |
+| `GET /:partnerId/payments?status=&page=` | | The merchant's online payments: `reference` (`RMB-...`), `amount`, `status` (`pending`, `successful`, `failed`, `expired`), `channel`, `paidAt`, `failureReason`. Successful ones are already in the ledger |
 | `GET /:partnerId/ledger?type=&from=&to=&page=` | | `{ billing, entries }`. Entry types: `delivery_fee`, `cancellation_fee`, `settlement`, `adjustment` |
-| `POST /:partnerId/settlements` | `{ amount, paymentReference?, paidAt?, note? }` | The merchant paid Riderr. `amount` > 0, in naira. The merchant is notified. Returns `{ entry, billing }` |
+| `POST /:partnerId/settlements` | `{ amount, paymentReference?, paidAt?, note? }` | The merchant paid Riderr **outside the portal** (e.g. bank transfer). `amount` > 0, in naira. The merchant is notified. Returns `{ entry, billing }`. Don't record online payments: they're added automatically |
 | `POST /:partnerId/adjustments` | `{ amount, note, deliveryId? }` | Positive adds to what the merchant owes, negative reduces it. `note` is required. Use it for failed deliveries once you've agreed a charge, or to waive a fee |
 
-**Failed deliveries** (`status: failed`, set from [Deliveries](#7-deliveries)) aren't charged or paid out automatically: no rule has been decided yet. Agree it with the merchant, then add an adjustment if needed.
+### Postpaid invoices
 
-### Split-payment reconciliation
-
-Each split-paid live delivery has a settlement record with `expectedFee` (the quote), `paymentReference` (the shopper's payment, if the merchant sent it) and `status`:
-
-| `status` | Meaning |
-|---|---|
-| `pending` | The order was accepted; the fee should arrive in Riderr's bank with the gateway's next settlement |
-| `settled` | You saw it on Riderr's bank statement |
-| `written_off` | It never arrived. Writing off **adds the fee to what the merchant owes** (an adjustment, "Split payment not received") |
-
-Gateways pay in batches: one bank credit per merchant per day, usually. Filter that merchant's `pending` fees by day, check the total matches the credit, and mark them all settled in one call.
-
-`overdue: true`: still `pending` after `SETTLEMENT_OVERDUE_DAYS` (default 3). Admins get one notification a day while any are overdue.
+Issued automatically within an hour of each period ending. Payments (online in the portal, or a settlement you record) are applied to the oldest invoice first, so `amountPaid` and `status` update by themselves.
 
 | Endpoint | Body | Notes |
 |---|---|---|
-| `GET /admin/partners/settlements?partnerId=&status=&overdue=true&reference=&from=&to=&page=&limit=` | | Records, newest first. `pagination.totalFees` is the sum of `expectedFee` over the filter: compare it with the bank credit |
-| `GET /admin/partners/settlements/summary?partnerId=` | | `{ pending, settled, writtenOff, overdue }`, each `{ count, fees }`, plus `overdueAfterDays` |
-| `POST /admin/partners/settlements/resolve` | `{ ids: [...], status: "settled" or "written_off", note, bankReference?, settledAt? }` | Up to 500 at once. Returns `{ resolved, fees, skipped }` (`skipped`: IDs not `pending`) |
-| `PATCH /admin/partners/settlements/:settlementId` | `{ status, note, bankReference?, settledAt? }` | One record. `409 ALREADY_RESOLVED` if it isn't `pending` |
+| `GET /admin/partners/invoices?partnerId=&status=open,overdue,paid&page=` | | All merchants' invoices, newest first, each with `businessName`. `status=overdue` for the chase list |
+| `GET /admin/partners/invoices/:invoiceId` | | One invoice with its `charges` (ledger entries) |
+| `GET /:partnerId/invoices?status=&page=` | | One merchant's invoices |
+| `POST /:partnerId/invoices` | | Invoice everything not invoiced yet, now (e.g. when an agreement ends). `409 NOTHING_TO_INVOICE`, `409 NOT_POSTPAID` |
 
-`note` is required: say how you checked it, or why it wasn't received.
+Invoice: `id`, `partnerId`, `number` (`INV-YYYYMMDD-XXXXXX`), `periodStart`, `periodEnd`, `issuedAt`, `dueDate`, `totals: { deliveries, deliveryFees, cancellationFees, adjustments }`, `total`, `amountPaid`, `amountDue`, `status` (`open`, `overdue`, `paid`), `paidAt`.
+
+To bill a failed delivery or waive a fee for a postpaid merchant, add an adjustment: it goes on the next invoice.
+
+### Merchant pricing
+
+Merchant API quotes use these rates (the customer app has its own). Changes apply to new quotes within 30 seconds; quotes already given keep their fee.
+
+| Endpoint | Body | Notes |
+|---|---|---|
+| `GET /admin/partners/pricing` | | The current rates (below), with `updatedAt`, `updatedBy` |
+| `PATCH /admin/partners/pricing` | Any of the fields below | Only the fields you send change. Unknown fields and out-of-range values: `400 VALIDATION_FAILED` |
+| `GET /admin/partners/pricing/preview?km=&weight=&itemType=` | | What a delivery of `km` straight-line km would cost now: `{ straightLineKm, chargedKm, fee: { baseFare, distanceFare, weightFare, itemSurcharge, minimumApplied, totalFare } }` |
+
+| Field | Default | Range | Meaning |
+|---|---|---|---|
+| `baseFare` | 200 | 0 – 1,000,000 | Naira on every delivery |
+| `pricePerKm` | 50 | 0 – 100,000 | Naira per km |
+| `minimumFare` | 300 | 0 – 1,000,000 | The fee is never below this |
+| `pricePerKg` | 20 | 0 – 100,000 | Naira per kg above `freeWeightKg` |
+| `freeWeightKg` | 0 | 0 – 1,000 | Kilograms included |
+| `itemSurcharges` | parcel 0, document 0, fragile 100, electronic 150, perishable 80, furniture 200 | 0 – 1,000,000 each | Extra naira by item type; send only the ones to change, e.g. `{ "fragile": 300 }` |
+| `distanceMultiplier` | 1 | 1 – 3 | Straight-line km × this. 1 = pure straight line; e.g. 1.3 to allow for roads |
+| `minDistanceMeters` | 100 | 0 – 10,000 | Closer than this: `LOCATIONS_TOO_CLOSE` |
+| `maxDistanceKm` | 100 | 1 – 2,000 | Further than this (after the multiplier): `DISTANCE_TOO_LONG` |
+| `roundTo` | 10 | 1 – 1,000 | The fee is rounded up to a multiple of this |
+| `averageSpeedKmh` | 20 | 1 – 200 | For the time estimate |
+
+Fee = max(`minimumFare`, `baseFare` + km × `pricePerKm` + chargeable kg × `pricePerKg` + item surcharge), rounded up to `roundTo`.
+
+**Merchant commission:** each merchant can add its own commission on top of Riderr's fee (fixed naira or a % of the fee), set in the portal or per quote. It's shown to the shopper and kept by the merchant; Riderr charges only its fee, and riders are paid from Riderr's fee as usual.
+
+**Failed deliveries** (`status: failed`, set from [Deliveries](#7-deliveries)) aren't charged or paid out automatically: no rule has been decided yet. Agree it with the merchant, then add an adjustment if needed.
 
 ### `GET /:partnerId/webhook-events?mode=live&status=&page=`
 
@@ -924,7 +949,7 @@ The merchant's webhook log. Use it to help a merchant whose updates aren't arriv
 
 ### Errors
 
-`MERCHANT_NOT_FOUND` (404), `ALREADY_ACTIVE` (409), `VALIDATION_FAILED` (400), `DELIVERY_NOT_FOUND` (404, an adjustment's `deliveryId`), `NOT_FOUND` / `ALREADY_RESOLVED` (settlement records). `POST /admin/refunds/:paymentId/complete` on a merchant order's payment returns `400 MERCHANT_BILLED`.
+`MERCHANT_NOT_FOUND` (404), `ALREADY_ACTIVE` (409), `VALIDATION_FAILED` (400), `DELIVERY_NOT_FOUND` (404, an adjustment's `deliveryId`), `INVOICE_NOT_FOUND` (404), `NOTHING_TO_INVOICE` / `NOT_POSTPAID` (409). `POST /admin/refunds/:paymentId/complete` on a merchant order's payment returns `400 MERCHANT_BILLED`.
 
 ---
 

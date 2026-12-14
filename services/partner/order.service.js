@@ -6,12 +6,8 @@
 // nearby (company or individual) in dispatch waves, with pickup and drop-off
 // codes, exactly as app deliveries. The differences:
 //   - the fee and both addresses come from the quote, so nothing can change;
-//   - Riderr's fee was paid by splitting the shopper's payment on the
-//     merchant's gateway, straight to Riderr's bank
-//     (services/partner/settlement.service.js); or, for merchants Riderr
-//     agreed to bill, the merchant owes the fee (ledger.service.js). Either
-//     way the delivery is marked paid ("merchant_billed") for dispatch;
-//   - riders are paid from Riderr's payout system as for any delivery;
+//   - there is no card payment: the delivery is marked paid ("merchant_billed")
+//     and the merchant owes Riderr the fee (services/partner/ledger.service.js);
 //   - the shopper gets the drop-off code by SMS.
 // Test orders live in their own collection and never reach riders.
 import crypto from "crypto";
@@ -27,8 +23,8 @@ import { startDispatch, dispatchConfig, driverCoords } from "../dispatch/dispatc
 import { splitAmount } from "../payments/payout.service.js";
 import { sendNotification } from "../../utils/notification.js";
 import { sendSms } from "../../utils/sms.js";
-import { cancellationFeeFor } from "./ledger.service.js";
-import { securePayment, attachClaim, releaseClaim } from "./settlement.service.js";
+import { assertCanPay, billingMode, cancellationFeeFor } from "./ledger.service.js";
+import { assertNoOverdueInvoice } from "./invoice.service.js";
 import { syncLiveDelivery, syncTestDelivery } from "./events.service.js";
 import {
   MerchantError, deliveryView, requirePhone, requireString, optionalString, isObjectId, pageParams, pagination, PUBLIC_STATUS,
@@ -110,13 +106,14 @@ export const createOrder = async (partner, mode, body, { idempotencyKey, io } = 
   if (quote.usedAt) throw new MerchantError(409, "QUOTE_ALREADY_USED", "This quote has already been used for an order", { deliveryId: quote.deliveryId ? String(quote.deliveryId) : null });
   if (new Date(quote.expiresAt) < new Date()) throw new MerchantError(410, "QUOTE_EXPIRED", "This quote has expired. Get a new quote.");
 
-  // Live: Riderr must be paid (gateway split checked now, or billing allowed).
-  const secured = mode === "live" ? await securePayment(partner, quote, body) : null;
+  if (mode === "live") {
+    if (billingMode(partner) === "postpaid") await assertNoOverdueInvoice(partner);
+    await assertCanPay(partner, quote.fare.totalFare);
+  }
 
   // Claim the quote so it can be used once. Released again if the order fails.
   const claimed = await PartnerQuote.findOneAndUpdate({ _id: quote._id, usedAt: null }, { $set: { usedAt: new Date() } }, { returnDocument: "after" });
   if (!claimed) {
-    await releaseClaim(secured);
     const again = await findReplay(partner, mode, idempotencyKey, input.quoteId);
     if (again) return respondWith(again, mode, { replay: true });
     throw new MerchantError(409, "QUOTE_ALREADY_USED", "This quote has already been used for an order");
@@ -124,9 +121,8 @@ export const createOrder = async (partner, mode, body, { idempotencyKey, io } = 
 
   let delivery;
   try {
-    delivery = mode === "live" ? await createLive(partner, quote, input, idempotencyKey, secured) : await createTest(partner, quote, input, idempotencyKey);
+    delivery = mode === "live" ? await createLive(partner, quote, input, idempotencyKey) : await createTest(partner, quote, input, idempotencyKey);
   } catch (e) {
-    await releaseClaim(secured);
     await PartnerQuote.updateOne({ _id: quote._id, deliveryId: null }, { $set: { usedAt: null } });
     if (e?.code === 11000 && String(e.message).includes("idempotencyKey")) {
       const again = await findReplay(partner, mode, idempotencyKey, input.quoteId);
@@ -135,13 +131,12 @@ export const createOrder = async (partner, mode, body, { idempotencyKey, io } = 
     throw e;
   }
   await PartnerQuote.updateOne({ _id: quote._id }, { $set: { deliveryId: delivery._id } });
-  if (mode === "live") await attachClaim(secured, delivery);
 
   if (mode === "live") await afterLiveCreated(partner, delivery, input, io);
   return respondWith(delivery, mode);
 };
 
-const createLive = async (partner, quote, input, idempotencyKey, secured) => {
+const createLive = async (partner, quote, input, idempotencyKey) => {
   const owner = await User.findById(partner.ownerUserId).select("_id name phone email").lean();
   if (!owner) throw new MerchantError(500, "MERCHANT_ACCOUNT_BROKEN", "This merchant account has no owner login. Contact Riderr.");
   const fee = quote.fare.totalFare;
@@ -191,7 +186,7 @@ const createLive = async (partner, quote, input, idempotencyKey, secured) => {
             status: "created",
             handover: newHandoverCodes(),
             dispatch: { enabled: dispatchConfig().enabled },
-            partner: { quoteId: quote._id, idempotencyKey, emitted: [], closed: false },
+            partner: { quoteId: quote._id, idempotencyKey, emitted: [], closed: false, commission: quote.commission?.amount || 0 },
           },
         ],
         { session }
@@ -213,13 +208,7 @@ const createLive = async (partner, quote, input, idempotencyKey, secured) => {
             paymentMethod: "merchant_billed",
             paymentType: "escrow",
             ...splitAmount(fee, "delivery"),
-            metadata: {
-              kind: "merchant",
-              partnerId: String(partner._id),
-              billing: secured?.method === "split" ? "gateway_split" : "postpaid",
-              ...(secured?.method === "split" ? { splitGateway: secured.claim.gateway, splitReference: secured.claim.paymentReference } : {}),
-              merchantOrderRef: input.merchantOrderRef,
-            },
+            metadata: { kind: "merchant", partnerId: String(partner._id), billing: partner.billing?.mode === "postpaid" ? "postpaid" : "prepaid", merchantOrderRef: input.merchantOrderRef },
             auditLog: [{ action: "merchant_order_created", timestamp: now, details: { partnerId: partner._id, quoteId: quote._id } }],
           },
         ],
@@ -283,7 +272,7 @@ const createTest = async (partner, quote, input, idempotencyKey) => {
     estimatedDistanceKm: quote.distanceKm,
     estimatedDurationMin: quote.durationMin,
     handover: { pickup: { code: codes.pickup.code }, dropoff: { code: codes.dropoff.code } },
-    partner: { quoteId: quote._id, idempotencyKey, emitted: [], closed: false },
+    partner: { quoteId: quote._id, idempotencyKey, emitted: [], closed: false, commission: quote.commission?.amount || 0 },
   });
   return d.toObject();
 };

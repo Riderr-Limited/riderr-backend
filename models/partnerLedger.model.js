@@ -29,11 +29,14 @@ const PartnerLedgerEntrySchema = new mongoose.Schema(
     paidAt: { type: Date, default: null },
     note: { type: String, default: null },
     createdBy: { type: mongoose.Schema.Types.ObjectId, ref: "User", default: null },
+    // Postpaid: the invoice this charge was billed on (models/partnerInvoice.model.js).
+    invoiceId: { type: mongoose.Schema.Types.ObjectId, ref: "PartnerInvoice", default: null },
   },
   { timestamps: true }
 );
 
 PartnerLedgerEntrySchema.index({ key: 1 }, { unique: true, partialFilterExpression: { key: { $type: "string" } } });
 PartnerLedgerEntrySchema.index({ partnerId: 1, createdAt: -1 });
+PartnerLedgerEntrySchema.index({ partnerId: 1, invoiceId: 1, createdAt: 1 });
 
 export default mongoose.model("PartnerLedgerEntry", PartnerLedgerEntrySchema);

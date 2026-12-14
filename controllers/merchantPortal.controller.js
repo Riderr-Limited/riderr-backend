@@ -13,9 +13,9 @@ import { generateOTP, sendVerificationEmail } from "../services/email.service.js
 import { createQuote } from "../services/partner/quote.service.js";
 import { listOrders, getOrder, getOrderCodes, cancelOrder } from "../services/partner/order.service.js";
 import { getBillingSummary, listEntries } from "../services/partner/ledger.service.js";
-import {
-  settlementInfo, saveSettlement, removeSettlement, listSettlementRecords,
-} from "../services/partner/settlement.service.js";
+import { startPayment, listPayments, getPayment } from "../services/partner/payment.service.js";
+import { listInvoices, getInvoice, applyPayments } from "../services/partner/invoice.service.js";
+import { getRates, ratesView, readCommission } from "../services/partner/pricing.service.js";
 import { checkWebhookUrl, sendTestPing, listEvents, resendEvent } from "../services/partner/webhook.service.js";
 import {
   MerchantError, requireString, optionalString, requirePhone, requireCoords, parseMode, isObjectId,
@@ -349,27 +349,58 @@ export const getLedger = async (req, res) => {
   ok(res, entries, 200, { pagination });
 };
 
+/** POST /billing/payments { amount?, redirectUrl? }: open a Flutterwave checkout to pay Riderr. */
+export const postPayment = async (req, res) => {
+  ok(res, await startPayment(req.partner, req.user, req.body || {}), 201);
+};
+
+/** GET /billing/payments?status=&page= */
+export const getPayments = async (req, res) => {
+  const { payments, pagination } = await listPayments(req.partner._id, req.query);
+  ok(res, payments, 200, { pagination });
+};
+
+/** GET /billing/payments/:reference: checks with Flutterwave if still pending. */
+export const getPaymentStatus = async (req, res) => {
+  ok(res, await getPayment(req.partner, req.params.reference));
+};
+
 // ---------------------------------------------------------------------------
-// Settlement: Riderr's fee paid by splitting the shopper's payment
+// Commission and rates
 // ---------------------------------------------------------------------------
 
-/** GET /settlement */
-export const getSettlement = async (req, res) => {
-  ok(res, settlementInfo(req.partner));
+/** GET /commission */
+export const getCommission = async (req, res) => {
+  ok(res, { type: req.partner.commission?.type || "none", value: req.partner.commission?.value || 0 });
 };
 
-/** PUT /settlement { gateway, subaccountCode } */
-export const putSettlement = async (req, res) => {
-  ok(res, await saveSettlement(req.partner, req.body || {}));
+/** PUT /commission { type: none|fixed|percent, value } */
+export const putCommission = async (req, res) => {
+  const c = readCommission(req.body || {}, "body");
+  req.partner.commission = c;
+  await req.partner.save();
+  ok(res, c);
 };
 
-/** DELETE /settlement */
-export const deleteSettlement = async (req, res) => {
-  ok(res, await removeSettlement(req.partner));
+/** GET /pricing : the rates Riderr prices merchant deliveries with (read-only). */
+export const getMerchantRates = async (req, res) => {
+  const { updatedBy, ...rates } = ratesView(await getRates());
+  ok(res, rates);
 };
 
-/** GET /settlements?status=&reference=&from=&to=&page= : each split-paid live delivery's fee. */
-export const getSettlementRecords = async (req, res) => {
-  const { records, pagination } = await listSettlementRecords(req.query, req.partner._id);
-  ok(res, records, 200, { pagination });
+// ---------------------------------------------------------------------------
+// Postpaid invoices
+// ---------------------------------------------------------------------------
+
+/** GET /billing/invoices?status=open|overdue|paid&page= */
+export const getInvoices = async (req, res) => {
+  const { invoices, pagination } = await listInvoices(req.query, req.partner._id);
+  ok(res, invoices.map(({ partnerId, ...i }) => i), 200, { pagination });
+};
+
+/** GET /billing/invoices/:invoiceId : with its charges. */
+export const getInvoiceById = async (req, res) => {
+  await applyPayments(req.partner);
+  const { partnerId, ...inv } = await getInvoice(req.params.invoiceId, req.partner._id);
+  ok(res, inv);
 };

@@ -32,8 +32,8 @@ Merchants' own developers integrate with the **Merchant API**, documented separa
 5. [Pickup locations](#5-pickup-locations)
 6. [Webhooks](#6-webhooks)
 7. [Deliveries](#7-deliveries)
-8. [Fee calculator](#8-fee-calculator)
-9. [Settlement and billing](#9-settlement-and-billing)
+8. [Fee calculator, rates and commission](#8-fee-calculator-rates-and-commission)
+9. [Billing](#9-billing)
 10. [Error codes](#10-error-codes)
 11. [Build checklist](#11-build-checklist)
 
@@ -116,8 +116,10 @@ Until the email is verified, the merchant can log in and look around, but creati
       "live": { "url": null, "hasSecret": false }
     },
     "pickupLocations": [ { "id": "...", "name": "Ikeja store", "...": "see section 5" } ],
-    "settlement": { "connected": true, "gateway": "paystack", "subaccountCode": "ACCT_8f4s...", "connectedAt": "..." },
-    "allowBilled": false,
+    "billingMode": "prepaid",
+    "billingPeriod": "monthly",
+    "paymentTermsDays": 7,
+    "commission": { "type": "percent", "value": 10 },
     "creditLimit": 0,
     "createdAt": "...",
     "emailVerified": true,
@@ -325,89 +327,69 @@ Other statuses can't be cancelled: hide the button.
 
 ---
 
-## 8. Fee calculator
+## 8. Fee calculator, rates and commission
 
 ### `POST /merchant/quotes`
 
-The same body as the API's [`POST /quotes`](MERCHANT_API.md#4-step-1-get-the-delivery-fee-at-checkout): `{ pickupLocationId?, dropoff: { address, lat, lng }, item?: { type, weight } }`.
+The same body as the API's [`POST /quotes`](MERCHANT_API.md#4-step-1-get-the-delivery-fee-at-checkout): `{ pickupLocationId?, dropoff: { address, lat, lng }, item?: { type, weight }, commission? }`.
 
-It always makes a **test** quote, so it never affects live data, and returns the fee, distance and time. Use it for a "What will my shoppers pay?" tool with a map. Errors are the same as the API's, e.g. `LOCATIONS_TOO_CLOSE` or `PICKUP_REQUIRED`.
+It always makes a **test** quote, so it never affects live data, and returns Riderr's fee (`fee`), the merchant's commission (`merchantCommission`), what the shopper pays (`shopperTotal`), the distance and the time. Use it for a "What will my shoppers pay?" tool with a map. Errors are the same as the API's, e.g. `LOCATIONS_TOO_CLOSE` or `PICKUP_REQUIRED`.
 
----
+### `GET /merchant/pricing`
 
-## 9. Settlement and billing
-
-Riderr's delivery fee is paid by **splitting the shopper's payment on the merchant's own gateway** (Paystack or Flutterwave): the gateway pays the fee straight to Riderr's bank account. The merchant adds a subaccount with Riderr's bank account in its gateway dashboard, then saves the subaccount's code here. No gateway keys are needed. How the merchant's checkout splits a payment is in [MERCHANT_API.md §9](MERCHANT_API.md#9-paying-riderr-split-payments).
-
-Merchants Riderr agreed to bill (`allowBilled: true` on `/merchant/account`) can also send live orders without a split; those fees go on the ledger (billing, below). Billing is live mode only.
-
-### `GET /merchant/settlement`
+The rates Riderr prices merchant deliveries with (read-only). Show them on the fee calculator page.
 
 ```json
 {
   "success": true,
   "data": {
-    "connected": true,
-    "gateway": "paystack",
-    "subaccountCode": "ACCT_8f4s1eq7ml6rlzj",
-    "connectedAt": "...",
-    "riderrBank": { "bankName": "GTBank", "bankCode": "058", "accountName": "Riderr Deliveries", "accountNumber": "0123456789" }
+    "method": "haversine",
+    "baseFare": 200,
+    "pricePerKm": 50,
+    "minimumFare": 300,
+    "pricePerKg": 20,
+    "freeWeightKg": 0,
+    "itemSurcharges": { "parcel": 0, "document": 0, "fragile": 100, "electronic": 150, "perishable": 80, "furniture": 200 },
+    "distanceMultiplier": 1,
+    "minDistanceMeters": 100,
+    "maxDistanceKm": 100,
+    "roundTo": 10,
+    "averageSpeedKmh": 20,
+    "updatedAt": "..."
   }
 }
 ```
 
-**Not connected:** show the setup steps with `riderrBank` and a copy button for each detail:
-1. "In your Paystack dashboard (Settings → Subaccounts) or Flutterwave dashboard (Subaccounts), add a subaccount with this bank account. Name it Riderr Deliveries."
-2. "Paste its code below (Paystack `ACCT_...`, Flutterwave `RS_...`)."
+Fee = max(`minimumFare`, `baseFare` + km × `pricePerKm` + kg above `freeWeightKg` × `pricePerKg` + item surcharge), rounded up to `roundTo`. km = straight-line distance × `distanceMultiplier`.
 
-Until it's saved, live orders are refused (`SETTLEMENT_NOT_SET_UP`), unless `allowBilled`.
+### `GET /merchant/commission` and `PUT /merchant/commission`
 
-### `PUT /merchant/settlement`: save
+The merchant's own commission, added on top of Riderr's fee in every quote (the merchant keeps it; Riderr charges only its fee).
 
 ```json
-{ "gateway": "paystack", "subaccountCode": "ACCT_8f4s1eq7ml6rlzj" }
+{ "type": "percent", "value": 10 }
 ```
 
-| Field | Notes |
+| `type` | `value` |
 |---|---|
-| `gateway` | `paystack` or `flutterwave` |
-| `subaccountCode` | The code of Riderr's subaccount on the merchant's gateway. Letters, digits, `_` and `-`, 3 to 60 characters |
+| `none` | ignored (0) |
+| `fixed` | Naira per delivery, 0 to 1,000,000 |
+| `percent` | % of Riderr's fee, 0 to 100 |
 
-Returns the same object as `GET`. Error: `400 VALIDATION_FAILED` (`message` says which field).
+`PUT` returns the saved setting. `400 VALIDATION_FAILED` for anything else. A quote can override it with its own `commission`.
 
-### `DELETE /merchant/settlement`: remove
+**Screen:** a "Your commission" card with the choice (None / Fixed amount / Percentage), the value, and an example: "On a ₦1,630 delivery your shopper pays ₦1,793 (Riderr ₦1,630 + you ₦163)."
 
-Live orders then need billing (`allowBilled`), or are refused. Confirm first.
+---
 
-### `GET /merchant/settlements?status=&reference=&from=&to=&page=&limit=`
+## 9. Billing
 
-Each live delivery paid by split, newest first. `pagination.totalFees` is the sum of `expectedFee` over the filter.
+Live mode only. The merchant collects delivery fees from its shoppers, and pays Riderr in one of two ways (`billingMode`, set by Riderr):
 
-```json
-{
-  "id": "...",
-  "deliveryId": "6b1d3f...",
-  "referenceId": "RID-1765534500000-A1B2C3",
-  "merchantOrderRef": "ORD-1001",
-  "gateway": "paystack",
-  "paymentReference": "ORD-1001-PAY",
-  "expectedFee": 1630,
-  "status": "pending",
-  "overdue": false,
-  "settledAt": null,
-  "bankReference": null,
-  "note": null,
-  "createdAt": "..."
-}
-```
+- **Riderr Prepaid** (`prepaid`, the default): the merchant **funds its delivery wallet first**, online, on this screen. Each successful delivery is deducted automatically. With too little balance, new live orders are refused with `402 INSUFFICIENT_BALANCE`.
+- **Riderr Postpaid** (`postpaid`): the merchant sends deliveries without paying upfront. Riderr records each charge, and at the end of each billing period (`billingPeriod`: weekly or monthly) issues an **invoice**, due `paymentTermsDays` later. An overdue invoice stops new live orders (`402 INVOICE_OVERDUE`).
 
-| `status` | Show |
-|---|---|
-| `pending` | "Paid by split, waiting for Riderr to confirm" |
-| `settled` | "Confirmed" with `settledAt` |
-| `written_off` | "Not received: added to your bill" with `note` |
-
-`overdue: true` means Riderr hasn't confirmed it after a few days: show a warning ("Check this payment was split to Riderr").
+Show the screen for the merchant's mode: **Wallet** (prepaid) or **Invoices** (postpaid). Both show the statement.
 
 ### `GET /merchant/billing`
 
@@ -415,21 +397,120 @@ Each live delivery paid by split, newest first. `pagination.totalFees` is the su
 {
   "success": true,
   "data": {
-    "owed": 4250,
+    "mode": "prepaid",
+    "owed": -12750,
+    "balance": 12750,
+    "available": 7860,
     "currency": "NGN",
-    "totals": { "deliveryFees": 18400, "deliveriesCharged": 11, "cancellationFees": 350, "settled": 14500, "adjustments": 0 },
+    "totals": { "deliveryFees": 18400, "deliveriesCharged": 11, "cancellationFees": 350, "settled": 31500, "adjustments": 0 },
     "inProgress": { "orders": 3, "fees": 4890 },
-    "creditLimit": 50000,
-    "creditAvailable": 40860
+    "creditLimit": 0,
+    "creditAvailable": null
   }
 }
 ```
 
-- **`owed`:** what the merchant owes now. A negative number is credit in the merchant's favour, e.g. the rest of a split-paid fee after a cancellation, which Riderr pays back.
-- **Split-paid deliveries** don't add to `owed`: each appears in the statement as a fee and a matching `settlement` ("Paid by paystack split").
-- **`inProgress`:** live deliveries not delivered yet. Their fees are charged when delivered.
-- **`creditLimit`:** 0 means no limit. `creditAvailable` is `null` when there's no limit. When it's close to 0, warn: "New deliveries will be refused once you reach your limit. Pay your balance to continue."
-- **How to pay (billed merchants):** say "To pay, transfer to Riderr's account and send us the reference". Get the wording and account details from the Riderr team; Riderr records the payment.
+**Prepaid (`mode: "prepaid"`):**
+- **`balance`:** the money paid in and not yet used. Show it big, as "Balance".
+- **`available`:** what new deliveries can still use, after setting aside the fees of deliveries in progress (`inProgress.fees`). Those fees are charged when each delivery is delivered; a delivery that is cancelled or fails frees its fee again (minus any cancellation fee).
+- **Low balance:** when `available` is lower than a typical delivery fee, show a warning with a **Top up** button: "New deliveries will be refused until you top up."
+
+**Postpaid (`mode: "postpaid"`):** the response also has `postpaid`:
+
+```json
+"postpaid": {
+  "period": "monthly",
+  "paymentTermsDays": 7,
+  "currentPeriod": { "charges": 18400, "deliveries": 11, "invoiceOn": "2027-01-01T00:00:00.000Z" },
+  "invoicesDue": 26000,
+  "overdue": 0,
+  "openInvoices": 1
+}
+```
+
+- **`currentPeriod`:** charges so far this period, invoiced on `invoiceOn` (midnight, Lagos time). Show "This month so far: ₦18,400 (11 deliveries). Invoice on 1 Jan."
+- **`invoicesDue`:** what's outstanding on issued invoices; **`overdue`:** the part past its due date. When `overdue` > 0, show a red banner: "Your invoice is overdue. New deliveries are paused until it's paid." with **Pay now**.
+- **`owed`:** everything not yet paid (invoices + current period). A negative number is credit in the merchant's favour.
+- **`creditLimit`:** 0 means no limit. `creditAvailable` is `null` when there's no limit.
+
+### Invoices (postpaid)
+
+**`GET /merchant/billing/invoices?status=open|overdue|paid&page=&limit=`**: newest first.
+
+```json
+{
+  "id": "6b30...",
+  "number": "INV-20261201-1A2B3C",
+  "periodStart": "2026-10-31T23:00:00.000Z",
+  "periodEnd": "2026-11-30T23:00:00.000Z",
+  "issuedAt": "2026-12-01T00:05:00.000Z",
+  "dueDate": "2026-12-08T00:05:00.000Z",
+  "totals": { "deliveries": 11, "deliveryFees": 18400, "cancellationFees": 350, "adjustments": 0 },
+  "total": 18750,
+  "amountPaid": 0,
+  "amountDue": 18750,
+  "status": "open",
+  "paidAt": null,
+  "currency": "NGN"
+}
+```
+
+`status`: `open`, `overdue` (open and past `dueDate`) or `paid`. Dates are UTC; periods run from midnight Lagos time (23:00 UTC the day before).
+
+**`GET /merchant/billing/invoices/:invoiceId`**: the same, plus `charges`: the statement entries on it (each delivery fee, cancellation fee, adjustment). Show it as the invoice page, with a **Download / Print** button (print the page) and **Pay**.
+
+**Pay an invoice:** `POST /merchant/billing/payments` with `{ "invoiceId": "6b30..." }` (see below): the amount is what's due on it. Payments are applied to the **oldest** invoice first. Errors: `409 INVOICE_PAID`, `404 INVOICE_NOT_FOUND`.
+
+`inProgress` is the live deliveries not delivered yet, in both modes.
+
+### Paying online (top up / pay now)
+
+The merchant pays by card, bank transfer or USSD on Flutterwave's checkout page. The balance updates **by itself** once Flutterwave confirms the payment. No one at Riderr needs to record it.
+
+**1. Start the payment: `POST /merchant/billing/payments`**
+
+```json
+{ "amount": 20000, "redirectUrl": "https://developers.riderr.ng/billing" }
+```
+
+| Field | Notes |
+|---|---|
+| `amount` | Naira, ₦100 to ₦10,000,000. Leave it out to pay exactly what is owed (only when `owed` > 0) |
+| `invoiceId` | Postpaid: pay what's due on this invoice (instead of `amount`) |
+| `redirectUrl` | Optional: the portal page Flutterwave sends the merchant back to. It must be on the portal's own address (`DEVELOPER_PORTAL_URL`); `localhost` works outside production. Default: `<DEVELOPER_PORTAL_URL>/billing` |
+
+Response `201`:
+
+```json
+{
+  "success": true,
+  "data": {
+    "id": "6b2a...",
+    "reference": "RMB-1765534500000-9F3A1C2B",
+    "amount": 20000,
+    "currency": "NGN",
+    "status": "pending",
+    "checkoutUrl": "https://checkout.flutterwave.com/v3/hosted/pay/...",
+    "channel": null,
+    "paidAt": null,
+    "failureReason": null,
+    "createdAt": "..."
+  }
+}
+```
+
+**2. Send the merchant to `checkoutUrl`** (same tab: `window.location.href = checkoutUrl`).
+
+**3. Back on the portal**, Flutterwave adds `?status=...&tx_ref=RMB-...&transaction_id=...` to `redirectUrl`. Don't trust `status` in the URL: call
+
+**`GET /merchant/billing/payments/:reference`** with the `tx_ref`. It asks Flutterwave and returns `{ payment, billing }`:
+- `payment.status: "successful"`: show "Payment received" and the new `billing.balance`.
+- `"pending"`: show "Waiting for confirmation…" and call again every 5 seconds for up to a minute. Bank transfers can take a few minutes; the balance still updates by itself later.
+- `"failed"` or `"expired"`: show `failureReason` and a "Try again" button (start a new payment).
+
+**`GET /merchant/billing/payments?status=&page=&limit=`** lists the merchant's online payments, newest first (same object). `checkoutUrl` is only filled in while a payment is `pending`, so the merchant can go back and finish it.
+
+Errors: `400 VALIDATION_FAILED` (amount or `redirectUrl`), `404 NOT_FOUND` (unknown reference), `502 PAYMENT_UNAVAILABLE` (Flutterwave couldn't open a checkout: "Try again in a few minutes").
 
 ### `GET /merchant/billing/ledger?type=&from=&to=&page=&limit=`
 
@@ -456,10 +537,10 @@ The statement, newest first:
 |---|---|---|
 | `delivery_fee` | + | A delivery was delivered |
 | `cancellation_fee` | + | Cancelled after a rider was assigned |
-| `settlement` | − | A payment from the merchant (`paymentReference`, `paidAt`) |
+| `settlement` | − | A payment from the merchant: online (`description: "Online payment"`, `paymentReference` is the `RMB-...` reference) or recorded by Riderr (`paymentReference`, `paidAt`) |
 | `adjustment` | + or − | A correction by Riderr (`note` says why) |
 
-`type` can list several, e.g. `delivery_fee,cancellation_fee`; `from` and `to` are dates (`YYYY-MM-DD`). Show a running total, or just the `owed` from `/billing` at the top.
+`type` can list several, e.g. `delivery_fee,cancellation_fee`; `from` and `to` are dates (`YYYY-MM-DD`). Show a running total, or just the `balance` (prepaid) or `owed` (postpaid) from `/billing` at the top.
 
 ---
 
@@ -478,6 +559,9 @@ The statement, newest first:
 | 404 | `MERCHANT_NOT_FOUND`, `PICKUP_LOCATION_NOT_FOUND`, `DELIVERY_NOT_FOUND`, `EVENT_NOT_FOUND`, `NO_CODES` | |
 | 409 | `ACCOUNT_EXISTS` | Sign-up |
 | 409 | `CANNOT_CANCEL`, `STATUS_CHANGED` | Cancel |
+| 404 | `INVOICE_NOT_FOUND` | Invoices |
+| 409 | `INVOICE_PAID` | Paying an invoice that's already paid |
+| 502 | `PAYMENT_UNAVAILABLE` | Top up / pay now |
 | 429 | `RATE_LIMITED` | Sign-up |
 
 The fee calculator also returns the Merchant API's quote errors ([MERCHANT_API.md §10](MERCHANT_API.md#10-error-codes)).
@@ -512,10 +596,9 @@ Check these before releasing the portal. The backend side of each is covered by 
 - [ ] Pickup locations: a map picker for `lat`/`lng`, the default star, and a copy button for the `id`.
 - [ ] Webhooks: URL form, "Send test" with a green tick or the error, the event log with a "problems" filter and Resend.
 - [ ] Deliveries: list with filters, detail with the rider's location (refresh every 30 s), codes behind a button, cancel showing the fee first.
-- [ ] Fee calculator.
-- [ ] Settlement: setup steps with Riderr's bank details (copy buttons), the gateway + subaccount code form, remove with confirmation, and the settlements list with `overdue` warnings.
-- [ ] Billing: what the merchant owes (or its credit), the credit warning for billed merchants, and the statement (live only).
-- [ ] Home: a "Set up split payments" step when `settlement.connected` is false and `allowBilled` is false.
+- [ ] Fee calculator showing Riderr's fee, the commission and the shopper total; the current rates; the commission setting.
+- [ ] Billing: for `prepaid`, the wallet balance, `available`, a low-balance warning and **Top up**; for `postpaid`, the current period, invoices (list, detail, **Pay**), the overdue banner. The statement and the list of online payments (live only).
+- [ ] After checkout, the billing page reads `tx_ref` from the URL and calls `GET /merchant/billing/payments/:reference` until it isn't `pending` (max 1 minute).
 
 **Errors**
 - [ ] Show `message` from every error; branch on `code` where section 10 says so.

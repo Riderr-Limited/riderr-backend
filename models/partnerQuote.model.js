@@ -35,9 +35,19 @@ const PartnerQuoteSchema = new mongoose.Schema(
       distanceFare: Number,
       weightFare: Number,
       itemSurcharge: Number,
-      totalFare: Number,
+      minimumApplied: Boolean,
+      totalFare: Number, // Riderr's fee: what the merchant is charged
       currency: { type: String, default: "NGN" },
     },
+    // The merchant's own commission on top of Riderr's fee (kept by the merchant).
+    commission: {
+      type: { type: String, enum: ["none", "fixed", "percent"], default: "none" },
+      value: { type: Number, default: 0 },
+      amount: { type: Number, default: 0 },
+    },
+    shopperTotal: Number, // fee + commission: what the shopper is shown
+    pricing: { type: mongoose.Schema.Types.Mixed, default: null }, // the rates used (merchantPricing)
+    straightLineKm: Number,
     distanceKm: Number,
     durationMin: Number,
     routeProvider: String,

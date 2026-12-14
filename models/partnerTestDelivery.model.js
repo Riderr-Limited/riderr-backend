@@ -58,6 +58,7 @@ const PartnerTestDeliverySchema = new mongoose.Schema(
       emitted: { type: [String], default: [] },
       closed: { type: Boolean, default: false },
       cancellationFee: { type: Number, default: null },
+      commission: { type: Number, default: null },
     },
   },
   { timestamps: true }

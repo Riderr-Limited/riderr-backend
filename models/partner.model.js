@@ -97,22 +97,26 @@ const PartnerSchema = new mongoose.Schema(
 
     pickupLocations: [PickupLocationSchema],
 
-    // How Riderr is paid for live orders: the shopper's payment is split on
-    // the merchant's own gateway and Riderr's fee goes to the subaccount the
-    // merchant added with Riderr's bank account (settlement.service.js).
-    settlement: {
-      gateway: { type: String, enum: ["paystack", "flutterwave", null], default: null },
-      subaccountCode: { type: String, default: null },
-      connectedAt: { type: Date, default: null },
+    // The merchant's own commission, added on top of Riderr's fee in quotes
+    // (the merchant keeps it; Riderr charges only its fee).
+    commission: {
+      type: { type: String, enum: ["none", "fixed", "percent"], default: "none" },
+      value: { type: Number, default: 0, min: 0 },
     },
 
     billing: {
-      // Live orders without a gateway split are billed to the merchant (the
-      // ledger) only if Riderr allows it; otherwise they are refused.
-      allowBilled: { type: Boolean, default: false },
-      // New live orders are refused once what the merchant owes (plus the fees
+      // prepaid: the merchant tops up first and each live order is paid from
+      // that balance. postpaid: the merchant pays afterwards (credit limit).
+      mode: { type: String, enum: ["prepaid", "postpaid"], default: "prepaid" },
+      // Postpaid only. New live orders are refused once what the merchant owes (plus the fees
       // of its live orders still in progress) would go past this. 0 = no limit.
       creditLimit: { type: Number, default: 0, min: 0 },
+      // Postpaid: charges are invoiced at the end of each period (Lagos time),
+      // due paymentTermsDays later. An overdue invoice stops new live orders.
+      period: { type: String, enum: ["weekly", "monthly"], default: "monthly" },
+      paymentTermsDays: { type: Number, default: 7, min: 0, max: 90 },
+      postpaidSince: { type: Date, default: null }, // charges from then on are invoiced
+      lastInvoicedThrough: { type: Date, default: null },
     },
 
     lastUsedAt: { type: Date, default: null },
@@ -178,23 +182,14 @@ PartnerSchema.methods.toPortalJSON = function () {
       live: { url: this.webhooks?.live?.url || null, hasSecret: !!this.webhooks?.live?.secretCreatedAt },
     },
     pickupLocations: this.activePickupLocations().map(pickupLocationView),
-    settlement: settlementView(this),
-    allowBilled: !!this.billing?.allowBilled,
+    billingMode: this.billing?.mode === "postpaid" ? "postpaid" : "prepaid",
+    billingPeriod: this.billing?.period || "monthly",
+    paymentTermsDays: this.billing?.paymentTermsDays ?? 7,
+    commission: { type: this.commission?.type || "none", value: this.commission?.value || 0 },
     creditLimit: this.billing?.creditLimit || 0,
     createdAt: this.createdAt,
   };
 };
-
-/** The merchant's split-payment setup. */
-export function settlementView(p) {
-  const s = p.settlement || {};
-  return {
-    connected: !!(s.gateway && s.subaccountCode),
-    gateway: s.gateway || null,
-    subaccountCode: s.subaccountCode || null,
-    connectedAt: s.connectedAt || null,
-  };
-}
 
 export const pickupLocationView = (l) => ({
   id: l._id,
