@@ -116,7 +116,7 @@ Until the email is verified, the merchant can log in and look around, but creati
       "live": { "url": null, "hasSecret": false }
     },
     "pickupLocations": [ { "id": "...", "name": "Ikeja store", "...": "see section 5" } ],
-    "settlement": { "connected": true, "gateway": "paystack", "keyLast4": "x9Qz", "keyMode": "live", "subaccountCode": "ACCT_8f4s...", "subaccountCreatedByRiderr": true, "connectedAt": "...", "lastError": null },
+    "settlement": { "connected": true, "gateway": "paystack", "subaccountCode": "ACCT_8f4s...", "connectedAt": "..." },
     "allowBilled": false,
     "creditLimit": 0,
     "createdAt": "...",
@@ -337,7 +337,7 @@ It always makes a **test** quote, so it never affects live data, and returns the
 
 ## 9. Settlement and billing
 
-Riderr's delivery fee is paid by **splitting the shopper's payment on the merchant's own gateway** (Paystack or Flutterwave): the gateway pays the fee straight to Riderr's bank account. The merchant connects its gateway on this screen; before each live delivery is created, Riderr checks the split with the gateway. How the merchant's checkout splits a payment is in [MERCHANT_API.md §9](MERCHANT_API.md#9-paying-riderr-split-payments).
+Riderr's delivery fee is paid by **splitting the shopper's payment on the merchant's own gateway** (Paystack or Flutterwave): the gateway pays the fee straight to Riderr's bank account. The merchant adds a subaccount with Riderr's bank account in its gateway dashboard, then saves the subaccount's code here. No gateway keys are needed. How the merchant's checkout splits a payment is in [MERCHANT_API.md §9](MERCHANT_API.md#9-paying-riderr-split-payments).
 
 Merchants Riderr agreed to bill (`allowBilled: true` on `/merchant/account`) can also send live orders without a split; those fees go on the ledger (billing, below). Billing is live mode only.
 
@@ -349,59 +349,39 @@ Merchants Riderr agreed to bill (`allowBilled: true` on `/merchant/account`) can
   "data": {
     "connected": true,
     "gateway": "paystack",
-    "keyLast4": "x9Qz",
-    "keyMode": "live",
     "subaccountCode": "ACCT_8f4s1eq7ml6rlzj",
-    "subaccountCreatedByRiderr": true,
     "connectedAt": "...",
-    "lastError": null,
-    "riderrBank": { "bankName": "GTBank", "bankCode": "058", "accountName": "Riderr Deliveries", "accountNumber": "0123456789" },
-    "canConnect": true
+    "riderrBank": { "bankName": "GTBank", "bankCode": "058", "accountName": "Riderr Deliveries", "accountNumber": "0123456789" }
   }
 }
 ```
 
-- **Not connected:** show a "Connect your payment gateway" card. Live orders are refused (`SETTLEMENT_NOT_SET_UP`) until it's done, unless `allowBilled`.
-- **`lastError`:** show it in red, e.g. the gateway refused the key; ask the merchant to connect again.
-- **`riderrBank`:** shown only for merchants who create Riderr's subaccount themselves.
+**Not connected:** show the setup steps with `riderrBank` and a copy button for each detail:
+1. "In your Paystack dashboard (Settings → Subaccounts) or Flutterwave dashboard (Subaccounts), add a subaccount with this bank account. Name it Riderr Deliveries."
+2. "Paste its code below (Paystack `ACCT_...`, Flutterwave `RS_...`)."
 
-### `PUT /merchant/settlement`: connect
+Until it's saved, live orders are refused (`SETTLEMENT_NOT_SET_UP`), unless `allowBilled`.
+
+### `PUT /merchant/settlement`: save
 
 ```json
-{ "gateway": "paystack", "secretKey": "sk_live_...", "subaccountCode": "ACCT_..." }
+{ "gateway": "paystack", "subaccountCode": "ACCT_8f4s1eq7ml6rlzj" }
 ```
 
 | Field | Notes |
 |---|---|
 | `gateway` | `paystack` or `flutterwave` |
-| `secretKey` | The **secret** key from the gateway's dashboard (Paystack `sk_live_...`, Flutterwave `FLWSECK-...`). Production refuses test keys. Use a password field; never keep it in the browser |
-| `subaccountCode` | Optional. Leave it out and Riderr creates its subaccount on the merchant's account. Send it only if the merchant created Riderr's subaccount itself |
+| `subaccountCode` | The code of Riderr's subaccount on the merchant's gateway. Letters, digits, `_` and `-`, 3 to 60 characters |
 
-Returns the same object as `GET`. The key is never returned. Errors:
-- `400 GATEWAY_KEY_REJECTED`: the gateway refused the key.
-- `400 LIVE_KEY_REQUIRED`: a test key was used in production.
-- `502 SUBACCOUNT_FAILED`: the gateway wouldn't let Riderr create the subaccount. Show `message`; it tells the merchant to create it with `riderrBank` and send `subaccountCode`.
-- `503 SETTLEMENT_UNAVAILABLE`: Riderr's side isn't set up; contact Riderr.
+Returns the same object as `GET`. Error: `400 VALIDATION_FAILED` (`message` says which field).
 
-Explain before the form: "Riderr uses your key only to check payments to Riderr and Riderr's settlements. It's stored encrypted."
+### `DELETE /merchant/settlement`: remove
 
-### `DELETE /merchant/settlement`: disconnect
+Live orders then need billing (`allowBilled`), or are refused. Confirm first.
 
-Forgets the key. Live orders then need billing (`allowBilled`), or are refused. Confirm first.
+### `GET /merchant/settlements?status=&reference=&from=&to=&page=&limit=`
 
-### `GET /merchant/settlement/check?reference=&fee=`: payment checker
-
-For testing a checkout: the merchant enters a payment reference (and optionally the fee) and sees what Riderr sees.
-
-```json
-{ "success": true, "data": { "reference": "T6853...", "found": true, "paid": true, "status": "success", "amount": 50000, "currency": "NGN", "riderrShare": 1630, "enoughForFee": true } }
-```
-
-`riderrShare: null` means the gateway doesn't show the split (Flutterwave), so it's confirmed at settlement instead.
-
-### `GET /merchant/settlements?status=&reference=&page=&limit=`
-
-Each live delivery paid by split, newest first: has Riderr's fee arrived?
+Each live delivery paid by split, newest first. `pagination.totalFees` is the sum of `expectedFee` over the filter.
 
 ```json
 {
@@ -410,16 +390,12 @@ Each live delivery paid by split, newest first: has Riderr's fee arrived?
   "referenceId": "RID-1765534500000-A1B2C3",
   "merchantOrderRef": "ORD-1001",
   "gateway": "paystack",
-  "paymentReference": "T685312322670591",
-  "orderAmount": 50000,
+  "paymentReference": "ORD-1001-PAY",
   "expectedFee": 1630,
-  "verifiedShare": 1630,
-  "status": "verified",
+  "status": "pending",
   "overdue": false,
-  "paidAt": "...",
-  "gatewaySettlementId": null,
   "settledAt": null,
-  "settledBy": null,
+  "bankReference": null,
   "note": null,
   "createdAt": "..."
 }
@@ -427,12 +403,11 @@ Each live delivery paid by split, newest first: has Riderr's fee arrived?
 
 | `status` | Show |
 |---|---|
-| `verified` | "Paid, on its way to Riderr" |
-| `unconfirmed` | "Paid, split to be confirmed at settlement" |
-| `settled` | "Settled" with `settledAt` |
-| `written_off` | "Resolved by Riderr" with `note` |
+| `pending` | "Paid by split, waiting for Riderr to confirm" |
+| `settled` | "Confirmed" with `settledAt` |
+| `written_off` | "Not received: added to your bill" with `note` |
 
-`overdue: true` means it hasn't reached Riderr after a few days: show a warning ("Riderr may contact you about this payment").
+`overdue: true` means Riderr hasn't confirmed it after a few days: show a warning ("Check this payment was split to Riderr").
 
 ### `GET /merchant/billing`
 
@@ -503,10 +478,6 @@ The statement, newest first:
 | 404 | `MERCHANT_NOT_FOUND`, `PICKUP_LOCATION_NOT_FOUND`, `DELIVERY_NOT_FOUND`, `EVENT_NOT_FOUND`, `NO_CODES` | |
 | 409 | `ACCOUNT_EXISTS` | Sign-up |
 | 409 | `CANNOT_CANCEL`, `STATUS_CHANGED` | Cancel |
-| 400 | `GATEWAY_KEY_REJECTED`, `LIVE_KEY_REQUIRED` | Settlement: connect |
-| 409 | `SETTLEMENT_NOT_SET_UP`, `SETTLEMENT_KEY_UNREADABLE` | Payment checker before connecting; key must be connected again |
-| 502 | `SUBACCOUNT_FAILED` | Settlement: connect (follow `message`) |
-| 503 | `SETTLEMENT_UNAVAILABLE`, `GATEWAY_UNAVAILABLE` | Settlement: Riderr not set up, or the gateway didn't answer |
 | 429 | `RATE_LIMITED` | Sign-up |
 
 The fee calculator also returns the Merchant API's quote errors ([MERCHANT_API.md §10](MERCHANT_API.md#10-error-codes)).
@@ -542,9 +513,9 @@ Check these before releasing the portal. The backend side of each is covered by 
 - [ ] Webhooks: URL form, "Send test" with a green tick or the error, the event log with a "problems" filter and Resend.
 - [ ] Deliveries: list with filters, detail with the rider's location (refresh every 30 s), codes behind a button, cancel showing the fee first.
 - [ ] Fee calculator.
-- [ ] Settlement: connect form (gateway, secret key as a password field), status card with `lastError`, disconnect with confirmation, payment checker, and the settlements list with `overdue` warnings.
+- [ ] Settlement: setup steps with Riderr's bank details (copy buttons), the gateway + subaccount code form, remove with confirmation, and the settlements list with `overdue` warnings.
 - [ ] Billing: what the merchant owes (or its credit), the credit warning for billed merchants, and the statement (live only).
-- [ ] Home: a "Connect your payment gateway" step when `settlement.connected` is false and `allowBilled` is false.
+- [ ] Home: a "Set up split payments" step when `settlement.connected` is false and `allowBilled` is false.
 
 **Errors**
 - [ ] Show `message` from every error; branch on `code` where section 10 says so.

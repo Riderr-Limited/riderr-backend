@@ -18,7 +18,7 @@ import {
   setBilling,
   getSettlements,
   getSettlementsSummary,
-  postReconcile,
+  postResolveMany,
   patchSettlement,
   getPartnerLedger,
   addSettlement,
@@ -37,7 +37,7 @@ router.get("/", listPartners);
 router.get("/billing/summary", getBillingOverview);
 router.get("/settlements", getSettlements);
 router.get("/settlements/summary", getSettlementsSummary);
-router.post("/settlements/reconcile", postReconcile);
+router.post("/settlements/resolve", postResolveMany);
 router.patch("/settlements/:settlementId", patchSettlement);
 router.get("/:partnerId", getPartner);
 router.patch("/:partnerId/approve", approvePartner);

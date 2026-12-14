@@ -7,7 +7,7 @@
 // codes, exactly as app deliveries. The differences:
 //   - the fee and both addresses come from the quote, so nothing can change;
 //   - Riderr's fee was paid by splitting the shopper's payment on the
-//     merchant's gateway, checked before anything is dispatched
+//     merchant's gateway, straight to Riderr's bank
 //     (services/partner/settlement.service.js); or, for merchants Riderr
 //     agreed to bill, the merchant owes the fee (ledger.service.js). Either
 //     way the delivery is marked paid ("merchant_billed") for dispatch;
