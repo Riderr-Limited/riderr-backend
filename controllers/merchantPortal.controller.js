@@ -13,6 +13,7 @@ import { generateOTP, sendVerificationEmail } from "../services/email.service.js
 import { createQuote } from "../services/partner/quote.service.js";
 import { listOrders, getOrder, getOrderCodes, cancelOrder } from "../services/partner/order.service.js";
 import { getBillingSummary, listEntries } from "../services/partner/ledger.service.js";
+import { startPayment, listPayments, getPayment } from "../services/partner/payment.service.js";
 import { checkWebhookUrl, sendTestPing, listEvents, resendEvent } from "../services/partner/webhook.service.js";
 import {
   MerchantError, requireString, optionalString, requirePhone, requireCoords, parseMode, isObjectId,
@@ -344,4 +345,20 @@ export const getBilling = async (req, res) => {
 export const getLedger = async (req, res) => {
   const { entries, pagination } = await listEntries(req.partner._id, req.query);
   ok(res, entries, 200, { pagination });
+};
+
+/** POST /billing/payments { amount?, redirectUrl? }: open a Flutterwave checkout to pay Riderr. */
+export const postPayment = async (req, res) => {
+  ok(res, await startPayment(req.partner, req.user, req.body || {}), 201);
+};
+
+/** GET /billing/payments?status=&page= */
+export const getPayments = async (req, res) => {
+  const { payments, pagination } = await listPayments(req.partner._id, req.query);
+  ok(res, payments, 200, { pagination });
+};
+
+/** GET /billing/payments/:reference: checks with Flutterwave if still pending. */
+export const getPaymentStatus = async (req, res) => {
+  ok(res, await getPayment(req.partner, req.params.reference));
 };

@@ -116,6 +116,7 @@ Until the email is verified, the merchant can log in and look around, but creati
       "live": { "url": null, "hasSecret": false }
     },
     "pickupLocations": [ { "id": "...", "name": "Ikeja store", "...": "see section 5" } ],
+    "billingMode": "prepaid",
     "creditLimit": 0,
     "createdAt": "...",
     "emailVerified": true,
@@ -335,7 +336,10 @@ It always makes a **test** quote, so it never affects live data, and returns the
 
 ## 9. Billing
 
-Live mode only. The merchant collects delivery fees from its shoppers and pays Riderr afterwards.
+Live mode only. The merchant collects delivery fees from its shoppers, and Riderr gets its fee in one of two ways (`billingMode`, set by Riderr):
+
+- **`prepaid`** (the default): the merchant **tops up first**, online, on this screen. Each live delivery is paid from that balance automatically. With too little balance, new live orders are refused with `402 INSUFFICIENT_BALANCE`.
+- **`postpaid`**: Riderr agreed to bill the merchant afterwards, up to a credit limit. The merchant can still pay online from this screen.
 
 ### `GET /merchant/billing`
 
@@ -343,20 +347,77 @@ Live mode only. The merchant collects delivery fees from its shoppers and pays R
 {
   "success": true,
   "data": {
-    "owed": 4250,
+    "mode": "prepaid",
+    "owed": -12750,
+    "balance": 12750,
+    "available": 7860,
     "currency": "NGN",
-    "totals": { "deliveryFees": 18400, "deliveriesCharged": 11, "cancellationFees": 350, "settled": 14500, "adjustments": 0 },
+    "totals": { "deliveryFees": 18400, "deliveriesCharged": 11, "cancellationFees": 350, "settled": 31500, "adjustments": 0 },
     "inProgress": { "orders": 3, "fees": 4890 },
-    "creditLimit": 50000,
-    "creditAvailable": 40860
+    "creditLimit": 0,
+    "creditAvailable": null
   }
 }
 ```
 
+**Prepaid (`mode: "prepaid"`):**
+- **`balance`:** the money paid in and not yet used. Show it big, as "Balance".
+- **`available`:** what new deliveries can still use, after setting aside the fees of deliveries in progress (`inProgress.fees`). Those fees are charged when each delivery is delivered; a delivery that is cancelled or fails frees its fee again (minus any cancellation fee).
+- **Low balance:** when `available` is lower than a typical delivery fee, show a warning with a **Top up** button: "New deliveries will be refused until you top up."
+
+**Postpaid (`mode: "postpaid"`):**
 - **`owed`:** what the merchant owes now. A negative number is credit in the merchant's favour.
-- **`inProgress`:** live deliveries not delivered yet. Their fees are charged when delivered.
-- **`creditLimit`:** 0 means no limit. `creditAvailable` is `null` when there's no limit. When it's close to 0, warn: "New deliveries will be refused once you reach your limit. Pay your balance to continue."
-- **How to pay:** say "To pay, transfer to Riderr's account and send us the reference". Get the wording and account details from the Riderr team; Riderr records the payment.
+- **`creditLimit`:** 0 means no limit. `creditAvailable` is `null` when there's no limit. When it's close to 0, warn: "New deliveries will be refused once you reach your limit. Pay your balance to continue." Show a **Pay now** button when `owed` > 0.
+
+`inProgress` is the live deliveries not delivered yet, in both modes.
+
+### Paying online (top up / pay now)
+
+The merchant pays by card, bank transfer or USSD on Flutterwave's checkout page. The balance updates **by itself** once Flutterwave confirms the payment. No one at Riderr needs to record it.
+
+**1. Start the payment: `POST /merchant/billing/payments`**
+
+```json
+{ "amount": 20000, "redirectUrl": "https://developers.riderr.ng/billing" }
+```
+
+| Field | Notes |
+|---|---|
+| `amount` | Naira, ₦100 to ₦10,000,000. Leave it out to pay exactly what is owed (only when `owed` > 0) |
+| `redirectUrl` | Optional: the portal page Flutterwave sends the merchant back to. It must be on the portal's own address (`DEVELOPER_PORTAL_URL`); `localhost` works outside production. Default: `<DEVELOPER_PORTAL_URL>/billing` |
+
+Response `201`:
+
+```json
+{
+  "success": true,
+  "data": {
+    "id": "6b2a...",
+    "reference": "RMB-1765534500000-9F3A1C2B",
+    "amount": 20000,
+    "currency": "NGN",
+    "status": "pending",
+    "checkoutUrl": "https://checkout.flutterwave.com/v3/hosted/pay/...",
+    "channel": null,
+    "paidAt": null,
+    "failureReason": null,
+    "createdAt": "..."
+  }
+}
+```
+
+**2. Send the merchant to `checkoutUrl`** (same tab: `window.location.href = checkoutUrl`).
+
+**3. Back on the portal**, Flutterwave adds `?status=...&tx_ref=RMB-...&transaction_id=...` to `redirectUrl`. Don't trust `status` in the URL: call
+
+**`GET /merchant/billing/payments/:reference`** with the `tx_ref`. It asks Flutterwave and returns `{ payment, billing }`:
+- `payment.status: "successful"`: show "Payment received" and the new `billing.balance`.
+- `"pending"`: show "Waiting for confirmation…" and call again every 5 seconds for up to a minute. Bank transfers can take a few minutes; the balance still updates by itself later.
+- `"failed"` or `"expired"`: show `failureReason` and a "Try again" button (start a new payment).
+
+**`GET /merchant/billing/payments?status=&page=&limit=`** lists the merchant's online payments, newest first (same object). `checkoutUrl` is only filled in while a payment is `pending`, so the merchant can go back and finish it.
+
+Errors: `400 VALIDATION_FAILED` (amount or `redirectUrl`), `404 NOT_FOUND` (unknown reference), `502 PAYMENT_UNAVAILABLE` (Flutterwave couldn't open a checkout: "Try again in a few minutes").
 
 ### `GET /merchant/billing/ledger?type=&from=&to=&page=&limit=`
 
@@ -383,10 +444,10 @@ The statement, newest first:
 |---|---|---|
 | `delivery_fee` | + | A delivery was delivered |
 | `cancellation_fee` | + | Cancelled after a rider was assigned |
-| `settlement` | − | A payment from the merchant (`paymentReference`, `paidAt`) |
+| `settlement` | − | A payment from the merchant: online (`description: "Online payment"`, `paymentReference` is the `RMB-...` reference) or recorded by Riderr (`paymentReference`, `paidAt`) |
 | `adjustment` | + or − | A correction by Riderr (`note` says why) |
 
-`type` can list several, e.g. `delivery_fee,cancellation_fee`; `from` and `to` are dates (`YYYY-MM-DD`). Show a running total, or just the `owed` from `/billing` at the top.
+`type` can list several, e.g. `delivery_fee,cancellation_fee`; `from` and `to` are dates (`YYYY-MM-DD`). Show a running total, or just the `balance` (prepaid) or `owed` (postpaid) from `/billing` at the top.
 
 ---
 
@@ -405,6 +466,7 @@ The statement, newest first:
 | 404 | `MERCHANT_NOT_FOUND`, `PICKUP_LOCATION_NOT_FOUND`, `DELIVERY_NOT_FOUND`, `EVENT_NOT_FOUND`, `NO_CODES` | |
 | 409 | `ACCOUNT_EXISTS` | Sign-up |
 | 409 | `CANNOT_CANCEL`, `STATUS_CHANGED` | Cancel |
+| 502 | `PAYMENT_UNAVAILABLE` | Top up / pay now |
 | 429 | `RATE_LIMITED` | Sign-up |
 
 The fee calculator also returns the Merchant API's quote errors ([MERCHANT_API.md §10](MERCHANT_API.md#10-error-codes)).
@@ -440,7 +502,8 @@ Check these before releasing the portal. The backend side of each is covered by 
 - [ ] Webhooks: URL form, "Send test" with a green tick or the error, the event log with a "problems" filter and Resend.
 - [ ] Deliveries: list with filters, detail with the rider's location (refresh every 30 s), codes behind a button, cancel showing the fee first.
 - [ ] Fee calculator.
-- [ ] Billing: what the merchant owes, the credit warning and the statement (live only).
+- [ ] Billing: for `prepaid`, the balance, `available`, a low-balance warning and **Top up**; for `postpaid`, what is owed, the credit warning and **Pay now**. The statement and the list of online payments (live only).
+- [ ] After checkout, the billing page reads `tx_ref` from the URL and calls `GET /merchant/billing/payments/:reference` until it isn't `pending` (max 1 minute).
 
 **Errors**
 - [ ] Show `message` from every error; branch on `code` where section 10 says so.
