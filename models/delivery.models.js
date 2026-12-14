@@ -87,6 +87,7 @@ const deliverySchema = new mongoose.Schema({
     emitted: { type: [String], default: undefined },
     closed: { type: Boolean, default: undefined },
     cancellationFee: { type: Number, default: undefined },
+    commission: { type: Number, default: undefined }, // the merchant's own commission (not Riderr's)
   },
 
   // Customer details

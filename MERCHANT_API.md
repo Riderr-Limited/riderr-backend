@@ -4,7 +4,7 @@
 
 With the Merchant API, your shoppers pay once, on your site, for their goods and the delivery together. Your site asks Riderr for the delivery fee while the shopper enters their address, adds it to the order total, and sends Riderr the order once it's paid. Riderr's riders pick it up from you and deliver it. Your system gets an update at each step.
 
-You keep the money your shopper pays you, including the delivery fee. You pay Riderr from a balance you top up in the developer portal, and each delivery is paid from it automatically (see [Billing](#9-billing)).
+You keep the money your shopper pays you, including the delivery fee and any commission you add on top. You pay Riderr either **prepaid** (from a wallet you top up) or **postpaid** (an invoice each billing period), as agreed with Riderr (see [Billing](#9-billing)).
 
 > **Riderr developers:** how to test this feature is in [TESTING.md](TESTING.md).
 
@@ -55,7 +55,7 @@ Everything below is done in the **Riderr developer portal**.
 3. **Create a test key** (`sk_test_...`) and start building. Test mode is free and never sends real riders (see [Test mode](#8-test-mode)).
 4. **Set a test webhook URL.** You get a signing secret once: store it next to your key.
 5. **Wait for approval.** Riderr reviews your business and approves it.
-6. **Top up your balance** in the portal (Billing). Live deliveries are paid from it.
+6. **Prepaid:** top up your wallet in the portal (Billing). Live deliveries are paid from it. **Postpaid:** nothing to do now; you'll get an invoice at the end of each billing period.
 7. **Go live.** Create your live key (`sk_live_...`) and set your live webhook URL.
 
 ---
@@ -126,7 +126,8 @@ POST /quotes
     "lat": 6.4474,
     "lng": 3.4706
   },
-  "item": { "type": "parcel", "weight": 2 }
+  "item": { "type": "parcel", "weight": 2 },
+  "commission": { "type": "fixed", "value": 300 }
 }
 ```
 
@@ -136,8 +137,9 @@ POST /quotes
 | `pickup` | No | Instead of `pickupLocationId`, for a one-off pickup: `{ name?, address, lat, lng, phone, contactName?, instructions? }`. Useful for marketplaces where each seller ships from their own address |
 | `dropoff.address` | Yes | The address as the shopper typed it. The rider sees it |
 | `dropoff.lat`, `dropoff.lng` | Strongly recommended | From your map picker or address autocomplete (e.g. Google Places). Without them, Riderr looks the address up, which is less accurate and may fail with `ADDRESS_NOT_FOUND` |
-| `item.type` | No | `parcel` (default), `document`, `fragile`, `electronic`, `perishable` or `furniture`. Some types add a small surcharge |
+| `item.type` | No | `parcel` (default), `document`, `fragile`, `electronic`, `perishable` or `furniture`. Some types add a surcharge. Any other value: `400 VALIDATION_FAILED` |
 | `item.weight` | No | In kg. Default 1 |
+| `commission` | No | Your own commission on top of Riderr's fee, for this quote only: `{ "type": "fixed", "value": 300 }` (naira), `{ "type": "percent", "value": 10 }` (% of Riderr's fee) or `{ "type": "none" }`. Leave it out to use the commission set in the portal |
 
 **Response (201):**
 
@@ -150,8 +152,11 @@ POST /quotes
     "fee": {
       "amount": 1630,
       "currency": "NGN",
-      "breakdown": { "baseFare": 200, "distanceFare": 1386.5, "weightFare": 40, "itemSurcharge": 0 }
+      "breakdown": { "baseFare": 200, "distanceFare": 1386.5, "weightFare": 40, "itemSurcharge": 0, "minimumApplied": false }
     },
+    "merchantCommission": { "type": "fixed", "value": 300, "amount": 300 },
+    "shopperTotal": 1930,
+    "pricingMethod": "haversine",
     "distanceKm": 27.7,
     "estimatedDurationMin": 54,
     "pickup": { "pickupLocationId": "6b1c...", "name": "Ikeja store", "address": "1 Allen Avenue, Ikeja, Lagos", "lat": 6.6018, "lng": 3.3515 },
@@ -166,10 +171,10 @@ POST /quotes
 ```
 
 **What to do with it:**
-- **Show `fee.amount`** as the delivery line of the order, and add it to the total.
+- **Show `shopperTotal`** as the delivery line of the order, and add it to the total. It's Riderr's fee (`fee.amount`, what Riderr charges you) plus your commission (`merchantCommission.amount`, which you keep).
 - **Save `quoteId` with the order.** You need it in step 2.
 - **Validity:** a quote lasts **24 hours** (`expiresAt`) and can be used for **one** order. If the shopper changes the address, get a new quote.
-- **Pricing:** fees use road distance, exactly as in the Riderr app. Pickup and drop-off must be at least 100 m apart (`LOCATIONS_TOO_CLOSE`), and at most 100 km by road.
+- **Pricing:** Riderr's fee = base fare + price per km × distance + price per kg + item surcharge, with a minimum fare. The distance is the straight line between pickup and drop-off (`distanceKm`). Riderr sets the rates; the portal shows the current ones. Pickup and drop-off must be at least 100 m apart (`LOCATIONS_TOO_CLOSE`), and at most 100 km (`DISTANCE_TOO_LONG`).
 
 `GET /quotes/:quoteId` returns a quote again.
 
@@ -358,6 +363,7 @@ Please poll no more than once a minute per delivery.
   "livemode": true,
   "status": "assigned",
   "fee": { "amount": 1630, "currency": "NGN" },
+  "merchantCommission": 300,
   "pickup": { "name": "Ikeja store", "address": "1 Allen Avenue, Ikeja, Lagos", "lat": 6.6018, "lng": 3.3515, "phone": "08031112222", "instructions": null },
   "dropoff": { "name": "Chidi Okafor", "address": "12 Admiralty Way, Lekki Phase 1, Lagos", "lat": 6.4474, "lng": 3.4706, "phone": "08077777777", "instructions": "Blue gate" },
   "recipient": { "name": "Chidi Okafor", "phone": "08077777777" },
@@ -383,6 +389,7 @@ Please poll no more than once a minute per delivery.
 }
 ```
 
+- `fee.amount` is Riderr's fee; `merchantCommission` is your own commission from the quote (Riderr doesn't charge it).
 - `rider` is `null` until a rider accepts, and again if they drop out.
 - `rider.location` is filled in by `GET /deliveries/:id` only.
 - `cancellation`: `{ by: "merchant" | "riderr", reason, fee }` once the delivery is cancelled.
@@ -447,17 +454,26 @@ Cancel test deliveries with the normal cancel endpoint. A step that doesn't fit 
 
 ## 9. Billing
 
-You collect the delivery fee from your shopper with the rest of the order. Riderr is paid from your **Riderr balance**:
+You collect the delivery fee (and your commission) from your shopper with the rest of the order. You pay Riderr only its fee, in one of two ways. Riderr sets which one applies to your business; the portal shows it.
 
-- **Top up** in the developer portal (Billing → Top up), by card, bank transfer or USSD. The balance updates as soon as the payment is confirmed.
-- **Each live delivery is paid from the balance.** When you send an order, its fee is set aside; it's taken when the delivery is delivered. If the delivery is cancelled or fails, the fee is freed again, minus any [cancellation fee](#7-cancelling).
-- **Not enough balance:** new live orders are refused with `402 INSUFFICIENT_BALANCE`, which includes `available`, `fee` and `topUpNeeded`. Quotes keep working, so check for this code and alert your team, rather than failing checkout silently. Top up before you run low: the portal shows your balance and what's available.
+### Riderr Prepaid
 
-**Paying afterwards instead:** Riderr can agree to bill some businesses afterwards, up to a credit limit. Then the fees are added to what you owe, you pay from the portal (Billing → Pay now) or by bank transfer, and new orders are refused with `402 CREDIT_LIMIT_REACHED` once you reach the limit.
+You fund your delivery wallet before sending orders.
+- **Top up** any time in the portal (Billing → Top up), by card, bank transfer or USSD. The wallet updates as soon as the payment is confirmed.
+- **Each successful delivery is deducted automatically.** When you send an order, its fee is set aside; it's deducted when the delivery is delivered. If it's cancelled or fails, the fee is freed again, minus any [cancellation fee](#7-cancelling).
+- **Not enough balance:** new live orders are refused with `402 INSUFFICIENT_BALANCE`, which includes `available`, `fee` and `topUpNeeded`. Quotes keep working, so check for this code and alert your team, rather than failing checkout silently.
+- The portal shows your balance and every transaction as it happens.
 
-The portal shows your balance, the deliveries in progress, your payments, and a statement of every charge and payment. Test mode never uses your balance.
+### Riderr Postpaid
 
-**Failed deliveries:** what is charged for a failed delivery isn't settled yet. For now none is charged automatically, and Riderr will contact you about each one.
+You send deliveries without paying upfront.
+- **Riderr records each charge** as it happens: the fee when a delivery is delivered, and any cancellation fee.
+- **At the end of each billing period** (weekly or monthly, as agreed) you get an **invoice** for the period's charges, by email and in the portal, due a set number of days later (e.g. 7).
+- **Pay the invoice** in the portal (Billing → Invoices → Pay), by card, bank transfer or USSD, or by bank transfer to Riderr. Payments are applied to your oldest invoice first.
+- **Overdue invoice:** new live orders are refused with `402 INVOICE_OVERDUE` (`invoiceNumber`, `amountDue`, `dueDate` included) until it's paid. Riderr may also set a credit limit: `402 CREDIT_LIMIT_REACHED` once you reach it.
+- The portal shows your charges this period, your invoices and what's outstanding.
+
+**Test mode** is never billed. **Failed deliveries:** what is charged for a failed delivery isn't settled yet. For now none is charged automatically, and Riderr will contact you about each one.
 
 ---
 
@@ -474,8 +490,9 @@ The portal shows your balance, the deliveries in progress, your payments, and a 
 | 400 | `QUOTE_REQUIRED`, `QUOTE_MODE_MISMATCH` | No `quoteId`, or a test quote used with a live key (or the other way round) |
 | 400 | `IDEMPOTENCY_KEY_REQUIRED`, `IDEMPOTENCY_KEY_INVALID` | Missing or malformed `Idempotency-Key` header |
 | 401 | `API_KEY_REQUIRED`, `INVALID_API_KEY` | No key, or a wrong or replaced key |
-| 402 | `INSUFFICIENT_BALANCE` | Top up your balance to send more orders (`balance`, `inProgressFees`, `available`, `fee`, `topUpNeeded` included) |
-| 402 | `CREDIT_LIMIT_REACHED` | Pay-afterwards accounts: pay what you owe to send more orders (`owed`, `inProgressFees`, `creditLimit` included) |
+| 402 | `INSUFFICIENT_BALANCE` | Prepaid: top up your wallet to send more orders (`balance`, `inProgressFees`, `available`, `fee`, `topUpNeeded` included) |
+| 402 | `INVOICE_OVERDUE` | Postpaid: an invoice is past its due date. Pay it in the portal (`invoiceId`, `invoiceNumber`, `amountDue`, `dueDate` included) |
+| 402 | `CREDIT_LIMIT_REACHED` | Postpaid: you've reached your credit limit. Pay what you owe (`owed`, `inProgressFees`, `creditLimit` included) |
 | 403 | `LIVE_NOT_APPROVED` | Live key used before Riderr approved your business |
 | 403 | `MERCHANT_SUSPENDED`, `MERCHANT_REJECTED` | Account stopped; contact Riderr |
 | 403 | `TEST_MODE_ONLY` | Simulate called with a live key |

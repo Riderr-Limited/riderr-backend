@@ -97,6 +97,13 @@ const PartnerSchema = new mongoose.Schema(
 
     pickupLocations: [PickupLocationSchema],
 
+    // The merchant's own commission, added on top of Riderr's fee in quotes
+    // (the merchant keeps it; Riderr charges only its fee).
+    commission: {
+      type: { type: String, enum: ["none", "fixed", "percent"], default: "none" },
+      value: { type: Number, default: 0, min: 0 },
+    },
+
     billing: {
       // prepaid: the merchant tops up first and each live order is paid from
       // that balance. postpaid: the merchant pays afterwards (credit limit).
@@ -104,6 +111,12 @@ const PartnerSchema = new mongoose.Schema(
       // Postpaid only. New live orders are refused once what the merchant owes (plus the fees
       // of its live orders still in progress) would go past this. 0 = no limit.
       creditLimit: { type: Number, default: 0, min: 0 },
+      // Postpaid: charges are invoiced at the end of each period (Lagos time),
+      // due paymentTermsDays later. An overdue invoice stops new live orders.
+      period: { type: String, enum: ["weekly", "monthly"], default: "monthly" },
+      paymentTermsDays: { type: Number, default: 7, min: 0, max: 90 },
+      postpaidSince: { type: Date, default: null }, // charges from then on are invoiced
+      lastInvoicedThrough: { type: Date, default: null },
     },
 
     lastUsedAt: { type: Date, default: null },
@@ -170,6 +183,9 @@ PartnerSchema.methods.toPortalJSON = function () {
     },
     pickupLocations: this.activePickupLocations().map(pickupLocationView),
     billingMode: this.billing?.mode === "postpaid" ? "postpaid" : "prepaid",
+    billingPeriod: this.billing?.period || "monthly",
+    paymentTermsDays: this.billing?.paymentTermsDays ?? 7,
+    commission: { type: this.commission?.type || "none", value: this.commission?.value || 0 },
     creditLimit: this.billing?.creditLimit || 0,
     createdAt: this.createdAt,
   };

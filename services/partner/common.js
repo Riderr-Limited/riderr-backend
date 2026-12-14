@@ -123,6 +123,7 @@ export const deliveryView = (d, mode, { riderLocation = null, codes = null } = {
     livemode: mode === "live",
     status: publicStatus(d.status),
     fee: { amount: d.fare?.totalFare ?? null, currency: d.fare?.currency || "NGN" },
+    merchantCommission: d.partner?.commission ?? 0,
     pickup: place(d.pickup),
     dropoff: place(d.dropoff),
     recipient: { name: d.recipientName || null, phone: d.recipientPhone || null },

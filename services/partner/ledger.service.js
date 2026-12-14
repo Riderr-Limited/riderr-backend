@@ -23,6 +23,8 @@
 // admin can add an adjustment.
 import mongoose from "mongoose";
 import PartnerLedgerEntry from "../../models/partnerLedger.model.js";
+import PartnerInvoice from "../../models/partnerInvoice.model.js";
+import { nextPeriodEnd } from "./billingPeriods.js";
 import Delivery from "../../models/delivery.models.js";
 import { MerchantError, pageParams, pagination } from "./common.js";
 
@@ -82,12 +84,35 @@ export const billingMode = (partner) => (partner.billing?.mode === "postpaid" ? 
 
 const round2 = (n) => Math.round(n * 100) / 100;
 
+/** Postpaid: invoices still to pay, and the current period so far. */
+const postpaidSummary = async (partner) => {
+  const period = partner.billing?.period || "monthly";
+  const [openInvoices, [current]] = await Promise.all([
+    PartnerInvoice.find({ partnerId: partner._id, status: "open" }).select("total amountPaid dueDate").lean(),
+    PartnerLedgerEntry.aggregate([
+      { $match: { partnerId: oid(partner._id), invoiceId: null, type: { $in: ["delivery_fee", "cancellation_fee", "adjustment"] }, createdAt: { $gte: partner.billing?.postpaidSince || new Date(0) } } },
+      { $group: { _id: null, total: { $sum: "$amount" }, deliveries: { $sum: { $cond: [{ $eq: ["$type", "delivery_fee"] }, 1, 0] } } } },
+    ]),
+  ]);
+  const due = (i) => Math.max(0, i.total - (i.amountPaid || 0));
+  const now = new Date();
+  return {
+    period,
+    paymentTermsDays: partner.billing?.paymentTermsDays ?? 7,
+    currentPeriod: { charges: round2(current?.total || 0), deliveries: current?.deliveries || 0, invoiceOn: nextPeriodEnd(period) },
+    invoicesDue: round2(openInvoices.reduce((s, i) => s + due(i), 0)),
+    overdue: round2(openInvoices.filter((i) => new Date(i.dueDate) < now).reduce((s, i) => s + due(i), 0)),
+    openInvoices: openInvoices.length,
+  };
+};
+
 /** Everything the portal and admins show about a merchant's money. */
 export const getBillingSummary = async (partner) => {
   const [balance, open] = await Promise.all([getBalance(partner._id), getOpenExposure(partner._id)]);
   const creditLimit = partner.billing?.creditLimit || 0;
   const mode = billingMode(partner);
   return {
+    ...(mode === "postpaid" ? { postpaid: await postpaidSummary(partner) } : {}),
     mode,
     ...balance,
     // Prepaid: money paid in and not yet used (negative = the merchant owes).

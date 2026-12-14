@@ -14,6 +14,8 @@ import { createQuote } from "../services/partner/quote.service.js";
 import { listOrders, getOrder, getOrderCodes, cancelOrder } from "../services/partner/order.service.js";
 import { getBillingSummary, listEntries } from "../services/partner/ledger.service.js";
 import { startPayment, listPayments, getPayment } from "../services/partner/payment.service.js";
+import { listInvoices, getInvoice, applyPayments } from "../services/partner/invoice.service.js";
+import { getRates, ratesView, readCommission } from "../services/partner/pricing.service.js";
 import { checkWebhookUrl, sendTestPing, listEvents, resendEvent } from "../services/partner/webhook.service.js";
 import {
   MerchantError, requireString, optionalString, requirePhone, requireCoords, parseMode, isObjectId,
@@ -361,4 +363,44 @@ export const getPayments = async (req, res) => {
 /** GET /billing/payments/:reference: checks with Flutterwave if still pending. */
 export const getPaymentStatus = async (req, res) => {
   ok(res, await getPayment(req.partner, req.params.reference));
+};
+
+// ---------------------------------------------------------------------------
+// Commission and rates
+// ---------------------------------------------------------------------------
+
+/** GET /commission */
+export const getCommission = async (req, res) => {
+  ok(res, { type: req.partner.commission?.type || "none", value: req.partner.commission?.value || 0 });
+};
+
+/** PUT /commission { type: none|fixed|percent, value } */
+export const putCommission = async (req, res) => {
+  const c = readCommission(req.body || {}, "body");
+  req.partner.commission = c;
+  await req.partner.save();
+  ok(res, c);
+};
+
+/** GET /pricing : the rates Riderr prices merchant deliveries with (read-only). */
+export const getMerchantRates = async (req, res) => {
+  const { updatedBy, ...rates } = ratesView(await getRates());
+  ok(res, rates);
+};
+
+// ---------------------------------------------------------------------------
+// Postpaid invoices
+// ---------------------------------------------------------------------------
+
+/** GET /billing/invoices?status=open|overdue|paid&page= */
+export const getInvoices = async (req, res) => {
+  const { invoices, pagination } = await listInvoices(req.query, req.partner._id);
+  ok(res, invoices.map(({ partnerId, ...i }) => i), 200, { pagination });
+};
+
+/** GET /billing/invoices/:invoiceId : with its charges. */
+export const getInvoiceById = async (req, res) => {
+  await applyPayments(req.partner);
+  const { partnerId, ...inv } = await getInvoice(req.params.invoiceId, req.partner._id);
+  ok(res, inv);
 };

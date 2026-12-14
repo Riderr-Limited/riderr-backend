@@ -1,10 +1,11 @@
 // services/partner/quote.service.js
-// Delivery fee quotes for a merchant's checkout. Priced exactly like the
-// customer app (services/delivery/pricing.service.js), stored, and then used
-// by the order so the fee can't change between checkout and delivery.
+// Delivery fee quotes for a merchant's checkout. Priced with the merchant
+// rates (straight-line km, services/partner/pricing.service.js), plus the
+// merchant's own commission if it set one. Stored, then used by the order so
+// the fee can't change between checkout and delivery.
 import PartnerQuote from "../../models/partnerQuote.model.js";
 import { pickupLocationView } from "../../models/partner.model.js";
-import { priceDelivery, PricingError } from "../delivery/pricing.service.js";
+import { priceMerchantDelivery, ITEM_TYPES, readCommission, commissionFor } from "./pricing.service.js";
 import { forwardGeocode } from "../../utils/geocoding.js";
 import { MerchantError, requireCoords, requireString, optionalString, requirePhone, isObjectId } from "./common.js";
 
@@ -70,9 +71,13 @@ export const quoteView = (q) => ({
       distanceFare: Math.round((q.fare.distanceFare || 0) * 100) / 100,
       weightFare: Math.round((q.fare.weightFare || 0) * 100) / 100,
       itemSurcharge: q.fare.itemSurcharge || 0,
+      minimumApplied: !!q.fare.minimumApplied,
     },
   },
+  merchantCommission: { type: q.commission?.type || "none", value: q.commission?.value || 0, amount: q.commission?.amount || 0 },
+  shopperTotal: q.shopperTotal ?? q.fare.totalFare,
   distanceKm: Math.round((q.distanceKm || 0) * 10) / 10,
+  pricingMethod: q.pricing?.method || "road",
   estimatedDurationMin: q.durationMin,
   pickup: {
     pickupLocationId: q.pickupLocationId ? String(q.pickupLocationId) : null,
@@ -95,21 +100,16 @@ export const createQuote = async (partner, mode, body = {}) => {
   const dropoff = await resolveDropoff(body);
 
   const itemType = optionalString(body.item?.type, "item.type", 40) || "parcel";
+  if (!ITEM_TYPES.includes(itemType)) throw new MerchantError(400, "VALIDATION_FAILED", `item.type must be one of: ${ITEM_TYPES.join(", ")}`);
+  // The merchant's commission: its portal setting, or this request's override.
+  const commissionSetting = body.commission !== undefined && body.commission !== null ? readCommission(body.commission) : partner.commission;
   const weight = body.item?.weight === undefined || body.item?.weight === null || body.item?.weight === "" ? 1 : Number(body.item.weight);
   if (!Number.isFinite(weight) || weight <= 0 || weight > 1000) {
     throw new MerchantError(400, "VALIDATION_FAILED", "item.weight must be a number of kilograms, more than 0");
   }
 
-  let priced;
-  try {
-    priced = await priceDelivery({ pickup: pickup.place, dropoff, itemType, itemWeight: weight });
-  } catch (e) {
-    if (e instanceof PricingError) {
-      const { success, message, code, ...extra } = e.body;
-      throw new MerchantError(e.statusCode, code || "DISTANCE_TOO_LONG", message, extra);
-    }
-    throw e;
-  }
+  const priced = await priceMerchantDelivery({ pickup: pickup.place, dropoff, itemType, itemWeight: weight });
+  const commission = commissionFor(commissionSetting, priced.fare.totalFare);
 
   const quote = await PartnerQuote.create({
     partnerId: partner._id,
@@ -123,12 +123,17 @@ export const createQuote = async (partner, mode, body = {}) => {
       distanceFare: priced.fare.distanceFare,
       weightFare: priced.fare.weightFare,
       itemSurcharge: priced.fare.itemSurcharge,
+      minimumApplied: priced.fare.minimumApplied,
       totalFare: priced.fare.totalFare,
       currency: priced.fare.currency || "NGN",
     },
+    commission,
+    shopperTotal: priced.fare.totalFare + commission.amount,
+    pricing: priced.rates,
+    straightLineKm: priced.straightLineKm,
     distanceKm: priced.distanceKm,
     durationMin: priced.durationMin,
-    routeProvider: priced.routeProvider,
+    routeProvider: "haversine",
     expiresAt: new Date(Date.now() + quoteTtlHours() * 3600 * 1000),
   });
 

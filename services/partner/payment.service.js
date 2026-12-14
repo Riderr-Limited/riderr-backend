@@ -19,6 +19,7 @@ import PartnerPayment from "../../models/partnerPayment.model.js";
 import { initializePayment, verifyPayment } from "../../utils/flutterwave.js";
 import { sendNotification } from "../../utils/notification.js";
 import { addEntry, getBillingSummary } from "./ledger.service.js";
+import { applyPayments, getInvoice } from "./invoice.service.js";
 import { MerchantError, pageParams, pagination } from "./common.js";
 
 export const REFERENCE_PREFIX = "RMB-";
@@ -60,11 +61,16 @@ export const paymentView = (p) => ({
   createdAt: p.createdAt,
 });
 
-/** POST /api/merchant/billing/payments { amount?, redirectUrl? } */
+/** POST /api/merchant/billing/payments { amount? | invoiceId?, redirectUrl? } */
 export const startPayment = async (partner, user, body = {}) => {
   const billing = await getBillingSummary(partner);
   let amount = body.amount;
-  if (amount === undefined || amount === null || amount === "") {
+  if (body.invoiceId) {
+    await applyPayments(partner);
+    const inv = await getInvoice(body.invoiceId, partner._id);
+    if (inv.amountDue <= 0) throw new MerchantError(409, "INVOICE_PAID", `Invoice ${inv.number} is already paid`);
+    amount = inv.amountDue;
+  } else if (amount === undefined || amount === null || amount === "") {
     if (billing.owed <= 0) throw new MerchantError(400, "VALIDATION_FAILED", "amount is required (you don't owe anything right now)");
     amount = billing.owed;
   }
@@ -84,7 +90,7 @@ export const startPayment = async (partner, user, body = {}) => {
     customerPhone: partner.contactPhone || "",
     callback_url: redirect,
     channels: ["card", "banktransfer", "ussd"],
-    metadata: { kind: "merchant_payment", partnerId: String(partner._id), businessName: partner.businessName },
+    metadata: { kind: "merchant_payment", partnerId: String(partner._id), businessName: partner.businessName, ...(body.invoiceId ? { invoiceId: String(body.invoiceId) } : {}) },
     customizations: { title: "Riderr balance", description: `${partner.businessName}: payment to Riderr` },
   });
   if (!r.success || !r.data?.link) {
@@ -169,7 +175,10 @@ export const confirmPayment = async (reference, { source = "status_check", partn
     if (updated && entry) {
       console.log(`Merchant payment ${reference} confirmed (${source}): ₦${payment.amount}`);
       const p = partner || (await Partner.findById(payment.partnerId));
-      if (p) await tellMerchant(p._id, p.ownerUserId, payment.amount, await getBillingSummary(p));
+      if (p) {
+        await applyPayments(p);
+        await tellMerchant(p._id, p.ownerUserId, payment.amount, await getBillingSummary(p));
+      }
     }
     return updated || (await PartnerPayment.findById(payment._id));
   }

@@ -23,7 +23,8 @@ import { startDispatch, dispatchConfig, driverCoords } from "../dispatch/dispatc
 import { splitAmount } from "../payments/payout.service.js";
 import { sendNotification } from "../../utils/notification.js";
 import { sendSms } from "../../utils/sms.js";
-import { assertCanPay, cancellationFeeFor } from "./ledger.service.js";
+import { assertCanPay, billingMode, cancellationFeeFor } from "./ledger.service.js";
+import { assertNoOverdueInvoice } from "./invoice.service.js";
 import { syncLiveDelivery, syncTestDelivery } from "./events.service.js";
 import {
   MerchantError, deliveryView, requirePhone, requireString, optionalString, isObjectId, pageParams, pagination, PUBLIC_STATUS,
@@ -105,7 +106,10 @@ export const createOrder = async (partner, mode, body, { idempotencyKey, io } = 
   if (quote.usedAt) throw new MerchantError(409, "QUOTE_ALREADY_USED", "This quote has already been used for an order", { deliveryId: quote.deliveryId ? String(quote.deliveryId) : null });
   if (new Date(quote.expiresAt) < new Date()) throw new MerchantError(410, "QUOTE_EXPIRED", "This quote has expired. Get a new quote.");
 
-  if (mode === "live") await assertCanPay(partner, quote.fare.totalFare);
+  if (mode === "live") {
+    if (billingMode(partner) === "postpaid") await assertNoOverdueInvoice(partner);
+    await assertCanPay(partner, quote.fare.totalFare);
+  }
 
   // Claim the quote so it can be used once. Released again if the order fails.
   const claimed = await PartnerQuote.findOneAndUpdate({ _id: quote._id, usedAt: null }, { $set: { usedAt: new Date() } }, { returnDocument: "after" });
@@ -182,7 +186,7 @@ const createLive = async (partner, quote, input, idempotencyKey) => {
             status: "created",
             handover: newHandoverCodes(),
             dispatch: { enabled: dispatchConfig().enabled },
-            partner: { quoteId: quote._id, idempotencyKey, emitted: [], closed: false },
+            partner: { quoteId: quote._id, idempotencyKey, emitted: [], closed: false, commission: quote.commission?.amount || 0 },
           },
         ],
         { session }
@@ -268,7 +272,7 @@ const createTest = async (partner, quote, input, idempotencyKey) => {
     estimatedDistanceKm: quote.distanceKm,
     estimatedDurationMin: quote.durationMin,
     handover: { pickup: { code: codes.pickup.code }, dropoff: { code: codes.dropoff.code } },
-    partner: { quoteId: quote._id, idempotencyKey, emitted: [], closed: false },
+    partner: { quoteId: quote._id, idempotencyKey, emitted: [], closed: false, commission: quote.commission?.amount || 0 },
   });
   return d.toObject();
 };
