@@ -31,8 +31,11 @@ const CATEGORY_SETTING = {
   payment: "paymentAlerts",
   promotion: "promotions", // opt-in: the schema defaults this to false
 };
-const pushAllowed = (settings, type) => {
+// Category switches are customer settings. A rider's job offers are filed
+// under "delivery" too, and must never be silenced by them.
+const pushAllowed = (settings, type, role) => {
   if (settings?.pushEnabled === false) return false;
+  if (role !== "customer") return true;
   const key = CATEGORY_SETTING[type];
   return !key || settings?.[key] !== false;
 };
@@ -77,13 +80,13 @@ export const sendNotification = async ({
     });
 
     if (sendPush) {
-      const user = await User.findById(userId).select("pushToken deviceTokens notificationSettings");
+      const user = await User.findById(userId).select("role pushToken deviceTokens notificationSettings");
       const tokens = [
         ...(user?.pushToken ? [user.pushToken] : []),
         ...(user?.deviceTokens || []),
       ].filter((t, i, arr) => arr.indexOf(t) === i); // dedupe
 
-      if (tokens.length && pushAllowed(user?.notificationSettings, type)) {
+      if (tokens.length && pushAllowed(user?.notificationSettings, type, user?.role)) {
         await sendPushNotification({ tokens, title, body: message, data: { ...data, notificationId: notification._id.toString() } });
 
         await Notification.findByIdAndUpdate(notification._id, {
