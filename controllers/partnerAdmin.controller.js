@@ -12,7 +12,7 @@ import {
 } from "../services/partner/ledger.service.js";
 import { listEvents } from "../services/partner/webhook.service.js";
 import {
-  listSettlementRecords, settlementSummary, resolveSettlement, resolveMany,
+  listSettlementRecords, settlementSummary, reconcilePartner, reconcileAll, resolveSettlement,
 } from "../services/partner/settlement.service.js";
 import { MerchantError, pageParams, pagination, parseMode } from "../services/partner/common.js";
 
@@ -167,7 +167,7 @@ export const setBilling = async (req, res) => {
   ok(res, { allowBilled: p.billing.allowBilled, ...(await getBillingSummary(p)) });
 };
 
-/** GET /settlements?partnerId=&status=&overdue=true&reference=&from=&to=&page= */
+/** GET /settlements?partnerId=&status=&overdue=true&reference=&page= */
 export const getSettlements = async (req, res) => {
   const { records, pagination: pg } = await listSettlementRecords(req.query);
   ok(res, records, 200, { pagination: pg });
@@ -179,9 +179,18 @@ export const getSettlementsSummary = async (req, res) => {
   ok(res, await settlementSummary(req.query.partnerId || null));
 };
 
-/** POST /settlements/resolve { ids, status, note, bankReference?, settledAt? }: many at once (one bank credit). */
-export const postResolveMany = async (req, res) => {
-  ok(res, await resolveMany(req.body || {}, req.user._id));
+/** POST /settlements/reconcile { partnerId? }: match with the gateways now. */
+export const postReconcile = async (req, res) => {
+  const id = req.body?.partnerId;
+  if (id) {
+    const p = await loadPartner(id);
+    try {
+      return ok(res, await reconcilePartner(p._id));
+    } catch (e) {
+      throw new MerchantError(502, "GATEWAY_UNAVAILABLE", `Couldn't read the merchant's settlements: ${e.message}`);
+    }
+  }
+  ok(res, await reconcileAll());
 };
 
 /** PATCH /settlements/:settlementId { status: settled|written_off, note, bankReference?, settledAt? } */

@@ -4,7 +4,7 @@
 
 With the Merchant API, your shoppers pay once, on your site, for their goods and the delivery together. Your site asks Riderr for the delivery fee while the shopper enters their address, adds it to the order total, and sends Riderr the order once it's paid. Riderr's riders pick it up from you and deliver it. Your system gets an update at each step.
 
-**Riderr's fee is paid by your payment gateway, automatically.** When the shopper pays on your Paystack or Flutterwave checkout, the payment is split: the delivery fee goes straight to Riderr's bank account and the rest to yours (see [Paying Riderr: split payments](#9-paying-riderr-split-payments)).
+**Riderr's fee is paid by your payment gateway, automatically.** When the shopper pays on your Paystack or Flutterwave checkout, the payment is split: the delivery fee goes straight to Riderr's account and the rest to yours. Riderr checks the split before sending a rider (see [Paying Riderr: split payments](#9-paying-riderr-split-payments)).
 
 > **Riderr developers:** how to test this feature is in [TESTING.md](TESTING.md).
 
@@ -32,10 +32,11 @@ With the Merchant API, your shoppers pay once, on your site, for their goods and
  enters delivery address  ──────▶  POST /quotes  ────────────────▶  prices the trip
                                                  ◀────────────────  quoteId + fee + how to split
  sees goods + delivery    ◀──────  adds fee to the total
- pays once (your gateway) ──────▶  gateway splits: fee to Riderr's
-                                   bank, the rest to you
+ pays once (your gateway) ──────▶  gateway splits: fee to Riderr,
+                                   the rest to you
                                    POST /deliveries { quoteId,
-                                     payment.reference } ─────────▶  finds a rider nearby
+                                     payment.reference } ─────────▶  checks the split with your
+                                                                     gateway, finds a rider nearby
                                                  ◀────────────────  delivery + handover codes
                                                  ◀── webhooks ────  assigned, picked_up, delivered...
 ```
@@ -57,7 +58,7 @@ Everything below is done in the **Riderr developer portal**.
 3. **Create a test key** (`sk_test_...`) and start building. Test mode is free and never sends real riders (see [Test mode](#8-test-mode)).
 4. **Set a test webhook URL.** You get a signing secret once: store it next to your key.
 5. **Wait for approval.** Riderr reviews your business and approves it.
-6. **Set up split payments:** in your Paystack or Flutterwave dashboard, add a subaccount with Riderr's bank account (shown in the portal under Settlement), then save its code in the portal.
+6. **Connect your payment gateway** (portal → Settlement): your Paystack or Flutterwave secret key. Riderr adds its own subaccount to your gateway account, so delivery fees can be split to Riderr.
 7. **Go live.** Create your live key (`sk_live_...`) and set your live webhook URL.
 
 ---
@@ -175,7 +176,7 @@ POST /quotes
 }
 ```
 
-`settlement` tells your checkout how to split the shopper's payment so Riderr gets exactly this fee ([section 9](#9-paying-riderr-split-payments)). It's `null` until you set up split payments in the portal.
+`settlement` tells your checkout how to split the shopper's payment so Riderr gets exactly this fee ([section 9](#9-paying-riderr-split-payments)). It's `null` until you connect your gateway in the portal.
 
 **What to do with it:**
 - **Show `fee.amount`** as the delivery line of the order, and add it to the total.
@@ -213,7 +214,7 @@ Idempotency-Key: ORD-1001
 |---|---|---|
 | `Idempotency-Key` header | Yes | A key that is unique to this order. Your order ID is ideal. If the request times out, send it again with the same key: you get the same delivery back (`200`, `idempotentReplay: true`), never a second one |
 | `quoteId` | Yes | From step 1. The pickup, drop-off and fee all come from the quote |
-| `payment.reference` | Recommended | The reference of the shopper's payment on your gateway (Paystack `reference`, Flutterwave `tx_ref`). Riderr uses it to match the fee with what reaches its bank account. One payment reference can be used for one delivery only |
+| `payment.reference` | Yes, in live mode | The reference of the shopper's payment on your gateway (Paystack `reference`, Flutterwave `tx_ref`). Riderr checks with your gateway that it's paid and that Riderr's share is at least the fee, before anything is dispatched. One payment pays for one delivery. Not needed in test mode |
 | `recipient.name`, `recipient.phone` | Yes | The person receiving the parcel. Riderr texts them the drop-off code |
 | `merchantOrderRef` | No | Your own order number. It's shown on webhooks and lists, and you can search by it |
 | `item.description` | No | What the rider is carrying |
@@ -462,21 +463,20 @@ Cancel test deliveries with the normal cancel endpoint. A step that doesn't fit 
 
 ## 9. Paying Riderr: split payments
 
-Riderr's delivery fee is taken from the shopper's payment by **your own payment gateway** (Paystack or Flutterwave), which pays it straight into Riderr's bank account. You never send Riderr money for deliveries, and Riderr never needs your gateway keys.
+Riderr's delivery fee is taken from the shopper's payment by **your own payment gateway**, which pays it straight into Riderr's bank account. You never have to send Riderr money for deliveries.
 
 ### Set up (once)
 
-1. In the developer portal, open **Settlement**. It shows Riderr's bank account.
-2. In your **Paystack** dashboard (Settings → Subaccounts) or **Flutterwave** dashboard (Subaccounts), add a subaccount with Riderr's bank account. Name it "Riderr Deliveries".
-3. Copy its code (Paystack `ACCT_...`, Flutterwave `RS_...`) and save it in the portal with your gateway.
-
-Until this is done, live orders are refused with `402 SETTLEMENT_NOT_SET_UP`.
+In the developer portal, open **Settlement** and connect your gateway: Paystack or Flutterwave, with your **live secret key**.
+- Riderr stores the key encrypted and uses it only to check payments made to Riderr and to read Riderr's settlements. It's never shown again.
+- Riderr creates a **subaccount** on your gateway account for Riderr's bank account. By default it gets **nothing**: only payments that name Riderr's share, as each quote says, pay Riderr.
+- If your gateway doesn't let Riderr create the subaccount, create it yourself in your gateway dashboard with Riderr's bank details (shown in the portal), and enter its code.
 
 ### At checkout
 
 Each quote's `settlement` says how to split. Use the quote the shopper is paying for.
 
-**Paystack** (amounts in kobo):
+**Paystack** (initialize the transaction with a subaccount; amounts in kobo):
 
 ```js
 await paystack.post("/transaction/initialize", {
@@ -502,18 +502,30 @@ await flw.post("/payments", {
 });
 ```
 
-Once the payment succeeds, send the order with `payment.reference` ([step 2](#5-step-2-send-the-paid-order)). Riderr finds a rider straight away.
+Then send the order with `payment.reference` ([step 2](#5-step-2-send-the-paid-order)). Riderr asks your gateway before dispatching:
+
+| Check | If it fails |
+|---|---|
+| The payment exists on your account | `402 PAYMENT_NOT_FOUND` |
+| It's successful | `402 PAYMENT_NOT_SUCCESSFUL` (send the order once it's paid) |
+| It's in naira | `402 PAYMENT_CURRENCY` |
+| It was split to Riderr, with at least the fee | `402 SPLIT_MISSING` / `402 SPLIT_TOO_SMALL` (`fee`, `riderrShare` included) |
+| It wasn't used for another delivery | `409 PAYMENT_ALREADY_USED` |
+| Riderr could reach your gateway | `503 GATEWAY_UNAVAILABLE`: retry with the same `Idempotency-Key` |
+
+A refused order creates nothing, and its quote can still be used. To check a payment by hand, use the portal's payment checker.
+
+**Flutterwave:** its payment check doesn't show the split, so Riderr checks the payment there and confirms Riderr's share when Flutterwave settles it.
 
 ### After the order
 
-- **Settlement:** your gateway pays Riderr's share to Riderr's bank on its normal schedule. Riderr matches each fee with its bank statement; the portal's **Settlements** list shows each delivery's fee and whether it has been confirmed.
-- **If a fee never arrives** (for example, a payment wasn't split), Riderr adds it to what you owe in the portal's billing.
+- **Settlement:** your gateway pays Riderr's share to Riderr's bank on its normal schedule. Riderr matches every fee with those settlements; the portal's **Settlements** list shows each delivery's fee and whether it has arrived.
 - **Cancelling:** you refund your shopper yourself. Riderr keeps the [cancellation fee](#7-cancelling), if any, and owes you back the rest of the delivery fee; it shows as a credit in the portal's billing.
 - **Riders** are paid by Riderr as for any delivery.
 
 ### Billing instead (by agreement)
 
-Riderr can agree to bill some businesses instead, for example while they set up split payments. Then live orders are accepted without a split, their fees are added to what you owe, and you pay Riderr by bank transfer. New orders are refused with `402 CREDIT_LIMIT_REACHED` once you reach your credit limit.
+Riderr can agree to bill some businesses instead, for example for orders paid in cash. Then an order sent without `payment.reference` is accepted, its fee is added to what you owe, and you pay Riderr by bank transfer. New orders are refused with `402 CREDIT_LIMIT_REACHED` once you reach your credit limit. Without that agreement, live orders need a split payment: `402 SETTLEMENT_NOT_SET_UP` until you connect your gateway.
 
 **Failed deliveries:** what is charged for a failed delivery isn't settled yet. Riderr will contact you about each one.
 
@@ -531,20 +543,25 @@ Riderr can agree to bill some businesses instead, for example while they set up 
 | 400 | `DISTANCE_TOO_LONG` | More than 100 km by road |
 | 400 | `QUOTE_REQUIRED`, `QUOTE_MODE_MISMATCH` | No `quoteId`, or a test quote used with a live key (or the other way round) |
 | 400 | `IDEMPOTENCY_KEY_REQUIRED`, `IDEMPOTENCY_KEY_INVALID` | Missing or malformed `Idempotency-Key` header |
+| 400 | `PAYMENT_REQUIRED` | Live order without `payment.reference` |
 | 401 | `API_KEY_REQUIRED`, `INVALID_API_KEY` | No key, or a wrong or replaced key |
-| 402 | `SETTLEMENT_NOT_SET_UP` | Set up split payments in the portal (Settlement) |
+| 402 | `SETTLEMENT_NOT_SET_UP` | Connect your payment gateway in the portal (Settlement) |
+| 402 | `PAYMENT_NOT_FOUND`, `PAYMENT_NOT_SUCCESSFUL`, `PAYMENT_CURRENCY` | The payment isn't on your gateway, isn't paid, or isn't in naira |
+| 402 | `SPLIT_MISSING`, `SPLIT_TOO_SMALL` | The payment wasn't split to Riderr, or Riderr's share is less than the fee (`fee`, `riderrShare`) |
 | 402 | `CREDIT_LIMIT_REACHED` | Billed businesses only: pay your balance to send more orders (`owed`, `inProgressFees`, `creditLimit` included) |
 | 403 | `LIVE_NOT_APPROVED` | Live key used before Riderr approved your business |
 | 403 | `MERCHANT_SUSPENDED`, `MERCHANT_REJECTED` | Account stopped; contact Riderr |
 | 403 | `TEST_MODE_ONLY` | Simulate called with a live key |
 | 404 | `PICKUP_LOCATION_NOT_FOUND`, `QUOTE_NOT_FOUND`, `DELIVERY_NOT_FOUND`, `NOT_FOUND` | Not found (or belongs to the other mode) |
 | 409 | `QUOTE_ALREADY_USED` | The quote was used for another order (`deliveryId` included) |
-| 409 | `PAYMENT_ALREADY_USED` | That `payment.reference` was already used for another delivery (`deliveryId` included) |
+| 409 | `PAYMENT_ALREADY_USED` | The payment already paid for another delivery (`deliveryId` included) |
+| 409 | `GATEWAY_KEY_REJECTED` | Your gateway refused the key you connected: connect it again |
 | 409 | `IDEMPOTENCY_KEY_REUSED` | The key was used for an order with a different quote |
 | 409 | `CANNOT_CANCEL`, `STATUS_CHANGED`, `INVALID_TRANSITION` | The delivery's status doesn't allow it |
 | 410 | `QUOTE_EXPIRED` | Older than 24 hours: get a new quote |
 | 422 | `ADDRESS_NOT_FOUND` | The drop-off address couldn't be found: send `lat`/`lng` |
 | 429 | `RATE_LIMITED` | Too many requests |
+| 503 | `GATEWAY_UNAVAILABLE` | Riderr couldn't reach your gateway to check the payment. Retry with the same `Idempotency-Key` |
 | 500 | `SERVER_ERROR` | Something went wrong at Riderr. Safe to retry `POST /deliveries` with the same `Idempotency-Key` |
 
 ---
@@ -552,10 +569,10 @@ Riderr can agree to bill some businesses instead, for example while they set up 
 ## 11. Going live checklist
 
 - [ ] Quotes are requested from your **server**, and requested again when the address changes.
-- [ ] Riderr's subaccount is added on your gateway and saved in the portal, and your checkout splits each payment as the quote's `settlement` says.
+- [ ] Your gateway is connected in the portal, and your checkout splits each payment as the quote's `settlement` says.
 - [ ] The order is sent only **after** payment is confirmed, with `payment.reference` and your order ID as the `Idempotency-Key`.
-- [ ] `QUOTE_EXPIRED` is handled: re-quote and ask the shopper to confirm.
-- [ ] One real live payment checked in your gateway dashboard before launch: Riderr's subaccount got exactly the delivery fee.
+- [ ] `QUOTE_EXPIRED` (re-quote and ask the shopper to confirm), the split errors (`SPLIT_MISSING`, `SPLIT_TOO_SMALL`: fix your checkout) and `GATEWAY_UNAVAILABLE` (retry) are handled.
+- [ ] One real live payment checked with the portal's payment checker before launch.
 - [ ] The pickup code reaches the staff who hand over parcels.
 - [ ] Your webhook endpoint checks the signature, answers fast, and ignores duplicate `id`s.
 - [ ] You've run a full test delivery: `assigned`, `picked_up`, `delivered`, plus a cancellation.
