@@ -144,7 +144,7 @@ const guarantorLink = (token) => `${kycConfig().publicAppUrl}/guarantor/${token}
 
 const guarantorsOk = (k) => kycConfig().requiredGuarantors === 0 || k.guarantors.status === "passed";
 const okCheck = (s) => s === "passed" || s === "manual_review";
-/** The selfie only counts when KYC_REQUIRE_SELFIE=true. */
+/** The selfie is required unless KYC_REQUIRE_SELFIE=false. */
 const faceOk = (k) => !kycConfig().requireSelfie || okCheck(k.face.status);
 
 /** Vehicle step, worked out from the rider's documents (KYC_VEHICLE_DOCS). */
