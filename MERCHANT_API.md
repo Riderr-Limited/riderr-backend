@@ -172,7 +172,7 @@ POST /quotes
 - **Show `shopperTotal`** as the delivery line of the order, and add it to the total. It's Riderr's fee (`fee.amount`, what Riderr charges you) plus your commission (`merchantCommission.amount`, which you keep).
 - **Save `quoteId` with the order.** You need it in step 2.
 - **Validity:** a quote lasts **24 hours** (`expiresAt`) and can be used for **one** order. If the shopper changes the address, get a new quote.
-- **Pricing:** Riderr's fee = base fare + price per km × distance + price per kg + item surcharge, with a minimum fare. The distance is the straight line between pickup and drop-off (`distanceKm`). Riderr sets the rates; the portal shows the current ones. Pickup and drop-off must be at least 100 m apart (`LOCATIONS_TOO_CLOSE`), and at most 100 km (`DISTANCE_TOO_LONG`).
+- **Pricing:** in cities with a Riderr rate card (Kano today), Riderr's fee = base fare (covers the first km) + per-km charge + pickup, traffic and service charges, × demand, rounded up to ₦50, **never below the city minimum (₦1,500 in Kano)**. `pricingMethod` is `rate_card` and `fee.breakdown` lists each part (see [RATE_CARDS_API.md](RATE_CARDS_API.md)). Elsewhere: base fare + price per km × distance + price per kg + item surcharge, with a minimum fare. The distance is the straight line between pickup and drop-off (`distanceKm`). Riderr sets the rates; the portal shows the current ones. Pickup and drop-off must be at least 100 m apart (`LOCATIONS_TOO_CLOSE`), and at most 100 km (`DISTANCE_TOO_LONG`).
 
 `GET /quotes/:quoteId` returns a quote again.
 

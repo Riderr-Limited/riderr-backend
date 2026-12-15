@@ -26,7 +26,7 @@ const PartnerTestDeliverySchema = new mongoose.Schema(
     pickup: PlaceSchema,
     dropoff: PlaceSchema,
     itemDetails: { type: { type: String }, description: String, weight: Number, value: Number },
-    fare: { baseFare: Number, distanceFare: Number, totalFare: Number, currency: { type: String, default: "NGN" } },
+    fare: { baseFare: Number, distanceFare: Number, totalFare: Number, currency: { type: String, default: "NGN" }, breakdown: { type: mongoose.Schema.Types.Mixed, default: undefined } },
     estimatedDistanceKm: Number,
     estimatedDurationMin: Number,
     status: {

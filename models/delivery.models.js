@@ -159,6 +159,9 @@ const deliverySchema = new mongoose.Schema({
       type: String,
       default: "NGN",
     },
+    // Rate-card pricing (services/pricing/fareEngine.js): every component, the
+    // calculated fare before rounding and the minimum, and the adjustments.
+    breakdown: { type: mongoose.Schema.Types.Mixed, default: undefined },
   },
 
   // Delivery estimates

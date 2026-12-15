@@ -1,10 +1,11 @@
 // services/delivery/pricing.service.js
-// The delivery fee, worked out one way for everyone: the customer app
-// (POST /api/deliveries/calculate-fare and /request) and merchants
-// (POST /api/partner/v1/quotes). Road distance from the maps provider
-// (services/maps/routing.service.js), then utils/fareCalculator.js.
+// The customer app's delivery fee (POST /api/deliveries/calculate-fare and
+// /request). Road distance from the maps provider (services/maps/routing.service.js),
+// then the city's rate card (services/pricing/fareEngine.js) when the pickup is
+// inside one, otherwise the older utils/fareCalculator.js.
 import { getRoute } from "../maps/routing.service.js";
 import { calculateFare } from "../../utils/fareCalculator.js";
+import { findRateCard, computeFare, trafficLevelFor } from "../pricing/fareEngine.js";
 
 export const MIN_APART_METERS = 100;
 export const MAX_DISTANCE_KM = 100;
@@ -36,7 +37,7 @@ const straightKm = (lat1, lon1, lat2, lon2) => {
  * Returns { fare, distanceKm, durationMin, routeProvider }; throws PricingError
  * when the points are too close together or too far apart.
  */
-export const priceDelivery = async ({ pickup, dropoff, itemType, itemWeight }) => {
+export const priceDelivery = async ({ pickup, dropoff, itemType, itemWeight, vehicleType = "bike" }) => {
   // Road distance and time (Google Routes when GOOGLE_MAPS_API_KEY is set;
   // otherwise an estimate). Cached for 15 min, so quote and booking match.
   const route = await getRoute({ lat: Number(pickup.lat), lng: Number(pickup.lng) }, { lat: Number(dropoff.lat), lng: Number(dropoff.lng) });
@@ -60,11 +61,20 @@ export const priceDelivery = async ({ pickup, dropoff, itemType, itemWeight }) =
     throw new PricingError(400, { message: `Delivery distance exceeds maximum limit (${MAX_DISTANCE_KM}km)` });
   }
 
+  // The city's rate card (e.g. Kano motorcycles), with traffic judged from the route's speed.
+  const card = await findRateCard(pickup, vehicleType);
+  if (card) {
+    const traffic = route.durationSeconds ? trafficLevelFor(card, { distanceKm, durationMin }) : "normal";
+    const engine = computeFare(card, { km: distanceKm, traffic });
+    const fare = { ...engine, weightFare: 0, itemSurcharge: 0, breakdown: engine };
+    return { fare, distanceKm, durationMin, routeProvider: route.provider, pricingMethod: "rate_card" };
+  }
+
   const fare = calculateFare({
     distance: distanceKm,
     itemWeight: parseFloat(itemWeight) || 1,
     itemType: itemType || "parcel",
   });
 
-  return { fare, distanceKm, durationMin, routeProvider: route.provider };
+  return { fare, distanceKm, durationMin, routeProvider: route.provider, pricingMethod: "standard" };
 };

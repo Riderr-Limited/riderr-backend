@@ -615,6 +615,101 @@ check(r.status === 200 && r.json.data.billingMode === "prepaid" && r.json.data.b
 r = await call("PUT", "/merchant/billing/settings", { token: mt, body: { billingPeriod: "weekly" } });
 check(r.status === 200 && r.json.data.billingPeriod === "weekly", "unlocked: merchant can change it again", r.json);
 
+console.log("\n15. Rate cards: Kano motorcycle minimum ₦1,500 (customer app and merchants)");
+const { computeFare, findRateCard, DEFAULT_CARDS } = await imp("services/pricing/fareEngine.js");
+const KANO = DEFAULT_CARDS[0];
+// The formula, with the spec's initial Kano values.
+let f = computeFare(KANO, { km: 1 });
+check(f.calculatedFare === 1050 && f.totalFare === 1500 && f.minimumApplied && f.minimumAdjustment === 450, "short trip (₦1,050 calculated) charged the ₦1,500 minimum", f);
+f = computeFare(KANO, { km: 7 });
+check(f.baseFare === 800 && f.distanceFare === 600 && f.pickupDifficultyCharge === 50 && f.trafficAllowance === 100 && f.serviceCharge === 100 && f.subtotal === 1650 && f.totalFare === 1650 && !f.minimumApplied && f.minimumAdjustment === 0, "Kabuga to Zoo Road, 7 km: ₦1,650", f);
+f = computeFare(KANO, { km: 12 });
+check(f.totalFare === 2400 && f.chargeableKm === 9, "longer trip, 12 km: ₦2,400 (dynamic per km)", f);
+f = computeFare(KANO, { km: 10.3 });
+check(f.calculatedFare === 2145 && f.totalFare === 2150 && f.roundingAdjustment === 5, "rounded up to the next ₦50", f);
+f = computeFare(KANO, { km: 3 });
+check(f.distanceFare === 0 && f.totalFare === 1500, "first 3 km included in the base fare", f);
+f = computeFare({ ...KANO, demandMultiplier: 1.5 }, { km: 7 });
+check(f.calculatedFare === 2475 && f.totalFare === 2500, "demand x1.5 applied to the whole subtotal", f);
+f = computeFare({ ...KANO, demandMultiplier: 0.5 }, { km: 7 });
+check(f.calculatedFare === 825 && f.totalFare === 1500 && f.minimumApplied, "minimum applied after the multiplier: never below ₦1,500", f);
+f = computeFare({ ...KANO, heavyTrafficAllowance: 300 }, { km: 7, traffic: "heavy" });
+check(f.trafficLevel === "heavy" && f.trafficAllowance === 300 && f.totalFare === 1850, "heavy traffic uses the heavy-traffic allowance", f);
+f = computeFare(KANO, { km: 7, traffic: "heavy" });
+check(f.trafficAllowance === 100, "heavy traffic without a heavy allowance set: normal allowance", f);
+let allAbove = true;
+for (let km = 0; km <= 60; km += 0.37) for (const m of [0.5, 0.8, 1, 1.3, 2]) if (computeFare({ ...KANO, demandMultiplier: m }, { km }).totalFare < 1500) allAbove = false;
+check(allAbove, "no Kano motorcycle fare below ₦1,500 (0-60 km, multipliers 0.5-2)");
+
+const KABUGA = { lat: 11.989, lng: 8.478 };
+const ZOO_ROAD = { address: "Zoo Road, Kano", lat: 11.968, lng: 8.539 };
+check((await findRateCard(KABUGA, "bike"))?.city === "kano" && (await findRateCard(KABUGA, "motorcycle"))?.city === "kano", "a Kabuga pickup by motorcycle uses the Kano card");
+check((await findRateCard(KABUGA, "car")) === null && (await findRateCard(PICKUP, "bike")) === null, "other vehicle types and cities keep their old pricing");
+
+// Admin API.
+r = await call("GET", "/admin/pricing/rate-cards", { token: at });
+const kanoCard = r.json.data.rateCards.find((c) => c.city === "kano" && c.vehicleType === "bike");
+check(r.status === 200 && kanoCard && kanoCard.minimumFare === 1500 && kanoCard.baseFare === 800 && kanoCard.includedKm === 3 && kanoCard.pricePerKm === 150 && kanoCard.roundTo === 50 && kanoCard.demandMultiplier === 1, "admin sees the Kano motorcycle card with the initial values", r.json);
+r = await call("GET", "/admin/pricing/rate-cards", { token: mt });
+check(r.status === 403 || r.status === 401, "merchants can't read rate cards admin", r.status);
+r = await call("GET", `/admin/pricing/rate-cards/${kanoCard.id}/preview?km=7`, { token: at });
+check(r.status === 200 && r.json.data.totalFare === 1650 && r.json.data.subtotal === 1650, "admin preview: 7 km = ₦1,650", r.json);
+r = await call("GET", `/admin/pricing/rate-cards/${kanoCard.id}/preview?km=1`, { token: at });
+check(r.json.data.totalFare === 1500 && r.json.data.minimumAdjustment === 450, "admin preview: short trip = ₦1,500", r.json);
+r = await call("PATCH", `/admin/pricing/rate-cards/${kanoCard.id}`, { token: at, body: { minimumFare: -1 } });
+check(r.status === 400, "negative minimum refused", r.json);
+r = await call("PATCH", `/admin/pricing/rate-cards/${kanoCard.id}`, { token: at, body: { surge: 2 } });
+check(r.status === 400 && /Unknown/.test(r.json.message), "unknown field refused", r.json);
+r = await call("PATCH", `/admin/pricing/rate-cards/${kanoCard.id}`, { token: at, body: { city: "lagos" } });
+check(r.status === 400, "a card's city can't be changed", r.json);
+r = await call("PATCH", `/admin/pricing/rate-cards/${kanoCard.id}`, { token: at, body: { demandMultiplier: 1.2, heavyTrafficAllowance: 250 } });
+check(r.status === 200 && r.json.data.demandMultiplier === 1.2 && r.json.data.heavyTrafficAllowance === 250, "admin changes the demand multiplier and heavy-traffic allowance", r.json);
+r = await call("GET", `/admin/pricing/rate-cards/${kanoCard.id}/preview?km=7&traffic=heavy`, { token: at });
+check(r.json.data.subtotal === 1800 && r.json.data.calculatedFare === 2160 && r.json.data.totalFare === 2200, "preview with heavy traffic and x1.2 demand", r.json);
+r = await call("PATCH", `/admin/pricing/rate-cards/${kanoCard.id}`, { token: at, body: { demandMultiplier: 1, heavyTrafficAllowance: null } });
+check(r.status === 200 && r.json.data.demandMultiplier === 1 && r.json.data.heavyTrafficAllowance === null, "back to the initial values", r.json);
+r = await call("POST", "/admin/pricing/rate-cards", { token: at, body: { city: "kano", vehicleType: "motorcycle", area: { lat: 12, lng: 8.5, radiusKm: 30 }, baseFare: 1, pricePerKm: 1, minimumFare: 1 } });
+check(r.status === 409 && r.json.code === "RATE_CARD_EXISTS", "one card per city and vehicle type", r.json);
+r = await call("POST", "/admin/pricing/rate-cards", { token: at, body: { city: "kano", vehicleType: "car", area: { lat: 12.0022, lng: 8.592, radiusKm: 40 }, baseFare: 1500, includedKm: 3, pricePerKm: 250, serviceCharge: 100, minimumFare: 2500, roundTo: 50 } });
+check(r.status === 201 && r.json.data.vehicleType === "car" && r.json.data.minimumFare === 2500, "admin adds a Kano car card", r.json);
+const carCard = r.json.data.id;
+check((await findRateCard(KABUGA, "car"))?.minimumFare === 2500, "the car card applies to Kano car deliveries");
+r = await call("PATCH", `/admin/pricing/rate-cards/${carCard}`, { token: at, body: { active: false } });
+check(r.status === 200 && r.json.data.active === false && (await findRateCard(KABUGA, "car")) === null, "deactivated card no longer applies", r.json);
+r = await call("POST", "/admin/pricing/rate-cards", { token: at, body: { city: "abuja", vehicleType: "bike" } });
+check(r.status === 400, "new card needs area and rates", r.json);
+r = await call("GET", "/admin/pricing/rate-cards/000000000000000000000000", { token: at });
+check(r.status === 404 && r.json.code === "RATE_CARD_NOT_FOUND", "unknown card", r.json);
+
+// Customer app in Kano: road distance, priced with the card.
+r = await call("POST", "/deliveries/calculate-fare", { token: ct, body: { pickupLat: KABUGA.lat, pickupLng: KABUGA.lng, dropoffLat: ZOO_ROAD.lat, dropoffLng: ZOO_ROAD.lng } });
+let bd = r.json?.data?.fare?.breakdown;
+check(r.status === 200 && r.json.data.fare.pricingMethod === "rate_card" && bd?.city === "kano" && bd.totalFare === r.json.data.fare.totalFare && bd.totalFare === computeFare(KANO, { km: bd.distanceKm, traffic: bd.trafficLevel }).totalFare && bd.totalFare >= 1500, "customer app, Kabuga to Zoo Road: priced with the Kano card", r.json?.data?.fare);
+check(r.json.data.fareBreakdown.some((l) => l.label === "Service Charge" && l.amount === 100) && r.json.data.fareBreakdown.some((l) => l.label === "Pickup Charge"), "app fare lines show each component", r.json.data.fareBreakdown);
+r = await call("POST", "/deliveries/calculate-fare", { token: ct, body: { pickupLat: KABUGA.lat, pickupLng: KABUGA.lng, dropoffLat: KABUGA.lat + 0.004, dropoffLng: KABUGA.lng } });
+check(r.status === 200 && r.json.data.fare.totalFare === 1500 && r.json.data.fare.breakdown.minimumApplied && r.json.data.fareBreakdown.some((l) => l.label === "Minimum Fare Adjustment"), "customer app, short Kano trip: ₦1,500 minimum", r.json?.data?.fare);
+r = await call("POST", "/deliveries/calculate-fare", { token: ct, body: { pickupLat: PICKUP.lat, pickupLng: PICKUP.lng, dropoffLat: DROPOFF.lat, dropoffLng: DROPOFF.lng } });
+check(r.status === 200 && r.json.data.fare.pricingMethod === "standard" && String(r.json.data.fare.totalFare) === appFare, "outside Kano: the old app pricing, unchanged", r.json?.data?.fare);
+
+// Merchants in Kano: straight-line km, priced with the card; commission still on top.
+r = await call("POST", "/merchant/pickup-locations", { token: mt, body: { name: "Kabuga store", address: "Kabuga, Kano", lat: KABUGA.lat, lng: KABUGA.lng, contactPhone: "08031112222" } });
+const kanoLoc = r.json.data.id;
+check(r.status === 201 && !!kanoLoc, "merchant adds a Kano pickup location", r.json);
+r = await call("POST", "/partner/v1/quotes", { key: testKey, body: { pickupLocationId: kanoLoc, dropoff: ZOO_ROAD, item: { type: "fragile", weight: 5 }, commission: { type: "fixed", value: 200 } } });
+const mq = r.json.data;
+const mExpected = computeFare(KANO, { km: mq?.distanceKm ?? 0 });
+check(r.status === 201 && mq.pricingMethod === "rate_card" && mq.fee.breakdown.rateCard?.city === "kano" && mq.fee.amount >= 1500 && Math.abs(mq.fee.amount - mExpected.totalFare) <= 50 && mq.fee.breakdown.serviceCharge === 100 && mq.fee.breakdown.weightFare === 0 && mq.fee.breakdown.itemSurcharge === 0, "merchant quote in Kano: priced with the Kano card", { got: mq?.fee, km: mq?.distanceKm, expected: mExpected.totalFare });
+check(mq.merchantCommission.amount === 200 && mq.shopperTotal === mq.fee.amount + 200, "merchant commission still added on top", mq);
+r = await call("POST", "/partner/v1/quotes", { key: testKey, body: { pickupLocationId: kanoLoc, dropoff: { address: "Near Kabuga", lat: KABUGA.lat + 0.003, lng: KABUGA.lng } } });
+check(r.status === 201 && r.json.data.fee.amount === 1500 && r.json.data.fee.breakdown.minimumAdjustment > 0, "merchant short Kano trip: ₦1,500 minimum", r.json?.data?.fee);
+r = await call("POST", "/partner/v1/deliveries", { key: testKey, body: { quoteId: mq.quoteId, recipient: { name: "Aisha Musa", phone: "08077777777" } }, headers: { "Idempotency-Key": "KANO-1" } });
+check(r.status === 201 && r.json.data.fee.amount === mq.fee.amount, "order keeps the quoted Kano fee", r.json);
+const { default: TestDelivery } = await imp("models/partnerTestDelivery.model.js");
+const kd = await TestDelivery.findById(r.json.data.id).lean();
+check(kd?.fare?.breakdown?.city === "kano" && kd.fare.breakdown.totalFare === mq.fee.amount && typeof kd.fare.breakdown.calculatedFare === "number" && typeof kd.fare.breakdown.minimumAdjustment === "number", "the delivery records the calculated fare, minimum adjustment and final fare", kd?.fare);
+r = await call("GET", "/merchant/pricing", { token: mt });
+check(r.status === 200 && r.json.data.rateCards?.some((c) => c.city === "kano" && c.minimumFare === 1500), "merchants see the Kano rates in the portal", r.json);
+
 console.log(`\n${failures ? `${failures} FAILED` : "ALL PASSED"}`);
 await new Promise((res) => setTimeout(res, 1000)); // let queued change-stream syncs finish
 server.close();

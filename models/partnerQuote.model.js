@@ -38,6 +38,7 @@ const PartnerQuoteSchema = new mongoose.Schema(
       minimumApplied: Boolean,
       totalFare: Number, // Riderr's fee: what the merchant is charged
       currency: { type: String, default: "NGN" },
+      breakdown: { type: mongoose.Schema.Types.Mixed, default: undefined }, // rate-card pricing
     },
     // The merchant's own commission on top of Riderr's fee (kept by the merchant).
     commission: {

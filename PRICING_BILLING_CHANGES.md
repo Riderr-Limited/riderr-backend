@@ -45,7 +45,9 @@ These endpoints have new fields:
 - `POST /api/merchant/quotes`: the portal fee calculator. It always makes a test quote.
 - `POST /api/partner/v1/quotes`: the Merchant API.
 
-Merchant deliveries are now priced by **straight-line distance**. The customer app's pricing is unchanged.
+Merchant deliveries are now priced by **straight-line distance**.
+
+**City rate cards:** a pickup inside a city's rate card area (Kano motorcycles: **minimum ₦1,500**) is priced with that card, for both merchants and the customer app. Then `pricingMethod` is `rate_card`, and `fee.breakdown` also has `pickupDifficultyCharge`, `trafficAllowance`, `serviceCharge`, `includedKm`, `chargeableKm`, `subtotal`, `demandMultiplier`, `calculatedFare`, `roundingAdjustment`, `minimumFare`, `minimumAdjustment` and `rateCard: { city, vehicleType }`. `GET /api/merchant/pricing` also returns `rateCards`. Full details: [RATE_CARDS_API.md](RATE_CARDS_API.md).
 
 ### Request: new optional `commission`
 
@@ -557,7 +559,7 @@ Merchants pick prepaid or postpaid themselves (see [§4](#choosing-prepaid-or-po
 | `billingMode` | `prepaid` or `postpaid` | `prepaid` |
 | `billingPeriod` | `weekly` (Monday to Sunday) or `monthly` (calendar month), Lagos time | `monthly` |
 | `paymentTermsDays` | whole number, 0 to 90: how many days after the invoice is issued it is due | 7 |
-| `creditLimit` | naira, 0 = no limit | 0 |
+| `creditLimit` | naira, 0 = no limit | 100000 |
 | `billingLocked` | `true`: the merchant can't change its own settings; `false`: it can again | `false` |
 
 Switching to `postpaid` starts recording charges for invoicing from that moment.
