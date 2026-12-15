@@ -181,7 +181,7 @@ check(r.status === 200 && r.json.data.status === "searching", "portal delivery d
 r = await call("GET", `/merchant/deliveries/${d1}?mode=live`, { token: mt });
 check(r.status === 404, "test delivery hidden in live mode", r.json);
 r = await call("GET", `/merchant/deliveries/${d1}/codes?mode=test`, { token: mt });
-check(r.status === 200 && r.json.data.pickup?.code && r.json.data.dropoff?.code, "portal shows codes", r.json);
+check(r.status === 200 && !r.json.data.pickup && r.json.data.dropoff?.code && r.json.data.dropoff?.qr, "portal shows the delivery code and QR (no pickup code)", r.json);
 await sim(k2, d1, "assigned");
 r = await call("POST", `/merchant/deliveries/${d1}/cancel?mode=test`, { token: mt, body: { reason: "test" } });
 check(r.status === 200 && r.json.data.status === "cancelled" && r.json.data.cancellation.fee === Math.round(portalFee * 0.1 * 100) / 100, "portal cancel after assigned costs 10%", r.json?.data?.cancellation);

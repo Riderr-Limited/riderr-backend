@@ -42,6 +42,7 @@ const PartnerTestDeliverySchema = new mongoose.Schema(
       currentLocation: { lat: Number, lng: Number, updatedAt: Date },
     },
     handover: {
+      pickupCodeRequired: { type: Boolean, default: false },
       pickup: { code: String },
       dropoff: { code: String },
     },

@@ -164,7 +164,7 @@ check(r.status === 400 && r.json.code === "IDEMPOTENCY_KEY_REQUIRED", "Idempoten
 const orderBody = { quoteId: tq.quoteId, merchantOrderRef: "ORD-1001", recipient: { name: "Bisi Ade", phone: "08099998888" }, item: { description: "2 dresses", value: 25000 } };
 r = await call("POST", "/partner/v1/deliveries", { key: testKey, body: orderBody, headers: { "Idempotency-Key": "ORD-1001" } });
 check(r.status === 201 && r.json.data.status === "searching" && r.json.data.fee.amount === tq.fee.amount, "test order created at the quoted fee", r.json);
-check(!!r.json.data.codes?.pickup?.code && !!r.json.data.codes?.dropoff?.code, "codes returned on create");
+check(!r.json.data.codes?.pickup && /^\d{6}$/.test(r.json.data.codes?.dropoff?.code || "") && r.json.data.codes.dropoff.qr.endsWith(`|D|${r.json.data.codes.dropoff.code}`), "only the delivery code (and QR) returned on create", r.json.data.codes);
 const tdId = r.json.data.id;
 r = await call("POST", "/partner/v1/deliveries", { key: testKey, body: orderBody, headers: { "Idempotency-Key": "ORD-1001" } });
 check(r.status === 200 && r.json.idempotentReplay && r.json.data.id === tdId, "retry returns the same delivery", r.json);
@@ -231,9 +231,10 @@ const lq = r.json.data;
 r = await call("POST", "/partner/v1/deliveries", { key: liveKey, body: { quoteId: lq.quoteId, merchantOrderRef: "ORD-9001", recipient: { name: "Chidi Okafor", phone: "08077777777" } }, headers: { "Idempotency-Key": "ORD-9001" } });
 check(r.status === 201 && r.json.data.status === "searching", "live order created", r.json);
 const ldId = r.json.data.id;
-const pickupCode = r.json.data.codes.pickup.code;
+check(!r.json.data.codes.pickup, "live order: no pickup code", r.json.data.codes);
 const dropoffCode = r.json.data.codes.dropoff.code;
 let d = await Delivery.findById(ldId).lean();
+check(d.handover?.pickupCodeRequired === false, "delivery tells the rider app no pickup code is needed", d.handover);
 check(d.payment.status === "paid" && d.payment.method === "merchant_billed" && d.fare.totalFare === lq.fee.amount, "delivery is payable, fee locked", d.payment);
 check(d.dispatch?.notifiedDriverIds?.some((x) => String(x) === String(rider._id)), "rider offered the job in wave 1", d.dispatch);
 let pay = await Payment.findOne({ deliveryId: ldId }).lean();
@@ -244,10 +245,14 @@ const listed = JSON.stringify(r.json).includes(ldId);
 check(r.status === 200 && listed, "rider sees it in nearby requests", r.json);
 r = await call("POST", `/deliveries/${ldId}/accept`, { token: rt });
 check(r.status === 200, "rider accepts", r.json);
-r = await call("POST", `/deliveries/${ldId}/start`, { token: rt, body: { code: pickupCode } });
-check(r.status === 200, "rider picks up with the pickup code", r.json);
-r = await call("POST", `/deliveries/${ldId}/complete`, { token: rt, body: { code: dropoffCode } });
-check(r.status === 200, "rider delivers with the drop-off code", r.json);
+r = await call("POST", `/deliveries/${ldId}/start`, { token: rt });
+check(r.status === 200, "rider picks up without a code", r.json);
+r = await call("POST", `/deliveries/${ldId}/complete`, { token: rt, body: { code: "000000" === dropoffCode ? "111111" : "000000" } });
+check(r.status === 400 && r.json.code === "CODE_INVALID", "wrong delivery code refused", r.json);
+r = await call("POST", `/deliveries/${ldId}/complete`, { token: rt });
+check(r.status === 400 && r.json.code === "CODE_REQUIRED", "delivery code still required at drop-off", r.json);
+r = await call("POST", `/deliveries/${ldId}/complete`, { token: rt, body: { code: `RIDERR|${ldId}|D|${dropoffCode}` } });
+check(r.status === 200, "rider delivers by scanning the delivery QR", r.json);
 
 await syncOpenPartnerDeliveries(); // delivered -> completed + payout
 await syncOpenPartnerDeliveries(); // completed -> ledger
@@ -362,6 +367,10 @@ r = await call("POST", "/partner/v1/quotes", { key: liveKey, body: { dropoff: DR
 check(r.status === 201, "quotes still work with no balance", r.json);
 r = await call("POST", "/merchant/billing/payments", { token: mt, body: { amount: 50 } });
 check(r.status === 400, "top-up below the minimum refused", r.json);
+r = await call("POST", "/merchant/billing/payments", { token: mt, body: { amount: 100001 } });
+check(r.status === 400 && /100,000/.test(r.json.message), "top-up above ₦100,000 refused", r.json);
+r = await call("POST", "/merchant/billing/payments", { token: mt, body: { amount: 100000 } });
+check(r.status === 201 && r.json.data.amount === 100000, "top-up of exactly ₦100,000 allowed", r.json);
 r = await call("POST", "/merchant/billing/payments", { token: mt, body: { amount: 5000, redirectUrl: "https://evil.example/steal" } });
 check(r.status === 400, "redirect to another site refused", r.json);
 const topUp = Math.max(0, owedNow) + 2 * pq.fee.amount;
@@ -379,6 +388,15 @@ for (let i = 0; i < 2; i++) {
   wh = await fetch(`${BASE}/payments/webhook`, { method: "POST", headers: { "Content-Type": "application/json", "verif-hash": "test-flw-hash" }, body: JSON.stringify({ event: "charge.completed", data: { tx_ref: ref1, status: "successful" } }) });
 }
 check(wh.status === 200, "Flutterwave webhook accepted");
+let back = await fetch(`${BASE}/payments/mobile-callback?status=successful&tx_ref=${ref1}`, { redirect: "manual" });
+let backHtml = await back.text();
+check(back.status === 200 && backHtml.includes("Payment received") && !backHtml.includes("Payment Not Found"), "back from checkout: merchant sees its payment, not 'Payment Not Found'", backHtml.slice(0, 300));
+process.env.DEVELOPER_PORTAL_URL = "https://developers.riderr.test";
+back = await fetch(`${BASE}/payments/mobile-callback?status=successful&tx_ref=${ref1}`, { redirect: "manual" });
+check(back.status === 302 && back.headers.get("location") === `https://developers.riderr.test/billing?tx_ref=${ref1}&status=successful`, "with a portal address: sent back to the portal's billing page", back.headers.get("location"));
+delete process.env.DEVELOPER_PORTAL_URL;
+back = await fetch(`${BASE}/payments/mobile-callback?tx_ref=RMB-NOPE`, { redirect: "manual" });
+check(back.status === 404 && (await back.text()).includes("RMB-NOPE"), "unknown merchant reference: clear page with the reference");
 const credits = await PartnerLedgerEntry.find({ paymentReference: ref1 }).lean();
 check(credits.length === 1 && credits[0].type === "settlement" && credits[0].amount === -Math.ceil(topUp), "paid: one settlement in the ledger (webhook sent twice)", credits);
 r = await call("GET", `/merchant/billing/payments/${ref1}`, { token: mt });
@@ -405,7 +423,7 @@ flw.paid.set(ref3, 1500);
 r = await call("GET", `/merchant/billing/payments/${ref3}`, { token: mt });
 check(r.json.data.payment.status === "pending" && !(await PartnerLedgerEntry.exists({ paymentReference: ref3 })), "amount short: not credited", r.json.data.payment);
 r = await call("GET", "/merchant/billing/payments", { token: mt });
-check(r.status === 200 && r.json.data.length === 3 && r.json.pagination.total === 3, "portal lists the merchant's payments", r.json);
+check(r.status === 200 && r.json.data.length === 4 && r.json.pagination.total === 4, "portal lists the merchant's payments", r.json);
 r = await call("GET", `/admin/partners/${partner._id}/payments?status=successful`, { token: at });
 check(r.status === 200 && r.json.data.length === 2, "admin sees successful online payments", r.json);
 r = await call("GET", "/merchant/billing/ledger?type=settlement", { token: mt });

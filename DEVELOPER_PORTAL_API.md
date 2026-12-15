@@ -295,28 +295,26 @@ All take `?mode=test|live`.
 |---|---|
 | `GET /merchant/deliveries?mode=&status=&merchantOrderRef=&from=&to=&page=&limit=` | Newest first. `status`: `searching`, `assigned`, `picked_up`, `delayed`, `delivered`, `cancelled`, `failed`, several comma-separated |
 | `GET /merchant/deliveries/:deliveryId?mode=` | One delivery, including `rider.location` while it's on the way (refresh every 30 s on the detail screen) |
-| `GET /merchant/deliveries/:deliveryId/codes?mode=` | The pickup and drop-off codes (see below). Behind a "Show codes" button |
+| `GET /merchant/deliveries/:deliveryId/codes?mode=` | The delivery code and its QR (see below). Behind a "Show delivery code" button |
 | `POST /merchant/deliveries/:deliveryId/cancel?mode=` | `{ "reason" }`. Same rules and fees as the API |
 
 Each delivery has the same JSON as the Merchant API: see [The delivery object](MERCHANT_API.md#the-delivery-object).
 
-**Codes response:**
+**Codes response.** Merchant deliveries have one code, the delivery code. There is no pickup code: the rider collects from the shop without one.
 
 ```json
 {
   "success": true,
   "data": {
-    "pickup": { "code": "482913", "qr": "RIDERR|6b1d3f...|P|482913", "who": "Your staff give this to the rider at pickup" },
     "dropoff": { "code": "105377", "qr": "RIDERR|6b1d3f...|D|105377", "who": "The recipient gives this to the rider on arrival (we text it to them)" },
-    "pickupVerified": true,
     "dropoffVerified": false
   }
 }
 ```
 
-- `pickupVerified` and `dropoffVerified` (whether the rider has used each code) are returned **in live mode only**. In test mode, leave the "used" ticks out.
-- Show `qr` as a QR code: riders can scan it instead of typing the code.
-- `404 NO_CODES` if a live delivery has no codes (rare; contact Riderr).
+- **`qr`:** draw it as a QR code. The rider scans it, or types the 6 digits, on arrival.
+- **`dropoffVerified`:** whether the rider has used the code. It is always `false` in test mode.
+- **Errors:** `404 NO_CODES` if a delivery has no code (rare; contact Riderr).
 
 **Cancel dialog:** show the fee before confirming.
 - `searching`: free.
@@ -503,8 +501,8 @@ The merchant pays by card, bank transfer or USSD on Flutterwave's checkout page.
 
 | Field | Notes |
 |---|---|
-| `amount` | Naira, ₦100 to ₦10,000,000. Leave it out to pay exactly what is owed (only when `owed` > 0) |
-| `invoiceId` | Postpaid: pay what's due on this invoice (instead of `amount`) |
+| `amount` | Naira, ₦100 to **₦100,000** per payment. Leave it out to pay what is owed (only when `owed` > 0; at most ₦100,000 in one payment) |
+| `invoiceId` | Postpaid: pay what's due on this invoice (instead of `amount`). An invoice over ₦100,000 is paid in parts: each payment covers up to ₦100,000, then pay again |
 | `redirectUrl` | Optional: the portal page Flutterwave sends the merchant back to. It must be on the portal's own address (`DEVELOPER_PORTAL_URL`); `localhost` works outside production. Default: `<DEVELOPER_PORTAL_URL>/billing` |
 
 Response `201`:
@@ -625,7 +623,7 @@ Check these before releasing the portal. The backend side of each is covered by 
 **Screens**
 - [ ] Pickup locations: a map picker for `lat`/`lng`, the default star, and a copy button for the `id`.
 - [ ] Webhooks: URL form, "Send test" with a green tick or the error, the event log with a "problems" filter and Resend.
-- [ ] Deliveries: list with filters, detail with the rider's location (refresh every 30 s), codes behind a button, cancel showing the fee first.
+- [ ] Deliveries: list with filters, detail with the rider's location (refresh every 30 s), the delivery code and QR behind a button, cancel showing the fee first.
 - [ ] Fee calculator showing Riderr's fee, the commission and the shopper total; the current rates; the commission setting.
 - [ ] Billing: for `prepaid`, the wallet balance, `available`, a low-balance warning and **Top up**; for `postpaid`, the current period, invoices (list, detail, **Pay**), the overdue banner. The statement and the list of online payments (live only).
 - [ ] After checkout, the billing page reads `tx_ref` from the URL and calls `GET /merchant/billing/payments/:reference` until it isn't `pending` (max 1 minute).
