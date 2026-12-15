@@ -48,8 +48,10 @@ const notifyAdmins = async (title, message, data) => {
 
 const referenceFor = (mode) => `${mode === "live" ? "RID" : "TST"}-${Date.now()}-${crypto.randomBytes(3).toString("hex").toUpperCase()}`;
 
+// Merchant deliveries have one code: the drop-off code (and its QR), which the
+// recipient gives the rider on arrival. There is no pickup code: the rider
+// collects from the shop without one.
 const codesView = (deliveryId, codes) => ({
-  pickup: { code: codes.pickup.code, qr: `RIDERR|${deliveryId}|P|${codes.pickup.code}`, who: "Your staff give this to the rider at pickup" },
   dropoff: { code: codes.dropoff.code, qr: `RIDERR|${deliveryId}|D|${codes.dropoff.code}`, who: "The recipient gives this to the rider on arrival (we text it to them)" },
 });
 
@@ -82,7 +84,7 @@ const findReplay = async (partner, mode, idempotencyKey, quoteId) => {
 };
 
 const respondWith = async (d, mode, { replay = false } = {}) => {
-  const codes = mode === "live" ? await getHandoverCodes(d._id) : d.handover?.pickup?.code ? { pickup: d.handover.pickup, dropoff: d.handover.dropoff } : null;
+  const codes = mode === "live" ? await getHandoverCodes(d._id) : d.handover?.dropoff?.code ? { dropoff: d.handover.dropoff } : null;
   return {
     replay,
     delivery: deliveryView(d, mode, { codes: codes ? codesView(d._id, codes) : null }),
@@ -184,7 +186,7 @@ const createLive = async (partner, quote, input, idempotencyKey) => {
             // Paid for dispatch purposes: the merchant owes the fee instead.
             payment: { method: "merchant_billed", status: "paid", reference, paidAt: now },
             status: "created",
-            handover: newHandoverCodes(),
+            handover: newHandoverCodes({ pickup: false }),
             dispatch: { enabled: dispatchConfig().enabled },
             partner: { quoteId: quote._id, idempotencyKey, emitted: [], closed: false, commission: quote.commission?.amount || 0 },
           },
@@ -250,7 +252,7 @@ const afterLiveCreated = async (partner, delivery, input, io) => {
 };
 
 const createTest = async (partner, quote, input, idempotencyKey) => {
-  const codes = newHandoverCodes();
+  const codes = newHandoverCodes({ pickup: false });
   const d = await PartnerTestDelivery.create({
     partnerId: partner._id,
     referenceId: referenceFor("test"),
@@ -271,7 +273,7 @@ const createTest = async (partner, quote, input, idempotencyKey) => {
     fare: { baseFare: quote.fare.baseFare, distanceFare: quote.fare.distanceFare, totalFare: quote.fare.totalFare, currency: quote.fare.currency || "NGN" },
     estimatedDistanceKm: quote.distanceKm,
     estimatedDurationMin: quote.durationMin,
-    handover: { pickup: { code: codes.pickup.code }, dropoff: { code: codes.dropoff.code } },
+    handover: { pickupCodeRequired: false, dropoff: { code: codes.dropoff.code } },
     partner: { quoteId: quote._id, idempotencyKey, emitted: [], closed: false, commission: quote.commission?.amount || 0 },
   });
   return d.toObject();
@@ -303,17 +305,16 @@ export const getOrder = async (partner, mode, deliveryId) => {
   return deliveryView(d, mode, { riderLocation: mode === "live" ? await riderLocationOf(d) : null });
 };
 
-/** Pickup and drop-off codes, e.g. for the merchant's packing staff. */
+/** The drop-off code and QR, e.g. to show the shopper on the order page. */
 export const getOrderCodes = async (partner, mode, deliveryId) => {
-  const d = await loadOwn(partner, mode, deliveryId, "+handover.pickup.code +handover.dropoff.code");
-  if (mode === "test") return codesView(d._id, { pickup: d.handover.pickup, dropoff: d.handover.dropoff });
+  const d = await loadOwn(partner, mode, deliveryId, "+handover.dropoff.code");
+  if (mode === "test") {
+    if (!d.handover?.dropoff?.code) throw new MerchantError(404, "NO_CODES", "This delivery has no delivery code");
+    return { ...codesView(d._id, { dropoff: d.handover.dropoff }), dropoffVerified: false };
+  }
   const codes = await getHandoverCodes(d._id);
-  if (!codes) throw new MerchantError(404, "NO_CODES", "This delivery has no handover codes");
-  return {
-    ...codesView(d._id, { pickup: { code: codes.pickup.code }, dropoff: { code: codes.dropoff.code } }),
-    pickupVerified: codes.pickup.verified,
-    dropoffVerified: codes.dropoff.verified,
-  };
+  if (!codes?.dropoff) throw new MerchantError(404, "NO_CODES", "This delivery has no delivery code");
+  return { ...codesView(d._id, { dropoff: { code: codes.dropoff.code } }), dropoffVerified: codes.dropoff.verified };
 };
 
 const INTERNAL_FOR = Object.entries(PUBLIC_STATUS).reduce((acc, [internal, pub]) => {

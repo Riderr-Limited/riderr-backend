@@ -361,7 +361,7 @@ Accepting a job that hasn't been offered to this rider yet returns `403 NOT_OFFE
 |---|---|---|
 | Accept | `POST /deliveries/:deliveryId/accept` | `403 NOT_OFFERED_YET`; `400` if another rider already took it. Also needs KYC, a bank account, and being under the commission limit |
 | Decline | `POST /deliveries/:deliveryId/reject` `{ "reason": "Too far" }` | Only open requests (`NOT_OPEN` otherwise). Declining doesn't count as a cancellation |
-| Picked up | `POST /deliveries/:deliveryId/start { "code" }` | The sender's pickup code: the 6 digits or the scanned QR text. `CODE_REQUIRED`, `CODE_INVALID` (`attemptsLeft`), `423 CODE_LOCKED` after 5 wrong tries |
+| Picked up | `POST /deliveries/:deliveryId/start { "code" }` | The sender's pickup code: the 6 digits or the scanned QR text. `CODE_REQUIRED`, `CODE_INVALID` (`attemptsLeft`), `423 CODE_LOCKED` after 5 wrong tries. **When the delivery has `handover.pickupCodeRequired: false`** (merchant deliveries), don't ask for a code: send `{}` |
 | Delivered | `POST /deliveries/:deliveryId/complete { "code" }` | The recipient's delivery code, same rules ([details](DRIVER_API.md#pickup-and-delivery-codes-qr-or-6-digits)) |
 | Current job | `GET /deliveries/driver/active` | |
 | History | `GET /deliveries/driver/my-deliveries` | |

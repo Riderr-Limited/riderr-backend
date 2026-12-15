@@ -114,6 +114,17 @@ Merchant deliveries are now priced by **straight-line distance**. The customer a
 
 ---
 
+### Delivery code (no pickup code)
+
+Merchant deliveries now have **only a delivery code**. There is no pickup code: the rider collects from the shop without one, and the recipient gives the rider the delivery code (or the rider scans its QR) on arrival.
+
+- **`codes` on create** (`POST /deliveries`) and **`GET /deliveries/:id/codes`** return `{ dropoff: { code, qr, who } }`, with no `pickup`.
+- **The codes endpoint** (`GET /deliveries/:id/codes`) also returns `dropoffVerified`.
+- **QR:** draw `qr` as a QR image on the order confirmation page, and in the portal behind a "Show delivery code" button.
+- **Rider app:** merchant deliveries have `handover.pickupCodeRequired: false`. Skip the pickup code screen and call `POST /deliveries/:id/start` with `{}`.
+
+---
+
 ## 2. Portal: commission
 
 ### `GET /api/merchant/commission`
@@ -429,8 +440,8 @@ The endpoint already existed. It now also accepts `invoiceId`.
 | Body | Use |
 |---|---|
 | `{ "amount": 20000 }` | Prepaid top-up, or any amount |
-| `{ "invoiceId": "6b30..." }` | Postpaid: pay exactly what's due on this invoice |
-| `{}` | Pay everything owed (only when `owed` is above 0) |
+| `{ "invoiceId": "6b30..." }` | Postpaid: pay what's due on this invoice, up to ₦100,000 per payment (larger invoices are paid in parts) |
+| `{}` | Pay what is owed, up to ₦100,000 (only when `owed` is above 0) |
 | `redirectUrl` (optional, with any of the above) | Where Flutterwave sends the merchant back. It must be on the portal's address. |
 
 **Response (201):**
@@ -453,9 +464,11 @@ The endpoint already existed. It now also accepts `invoiceId`.
 }
 ```
 
+**Limit: ₦100,000 per online payment.** Set `max="100000"` on the top-up input. For more, the merchant pays several times, or pays by bank transfer and Riderr records it.
+
 **Flow:**
 1. Redirect the merchant to `checkoutUrl`.
-2. On return, Flutterwave adds `?tx_ref=RMB-...` to the URL. Poll `GET /api/merchant/billing/payments/:reference` until `status` is `successful` or `failed`.
+2. On return, the merchant lands on `<DEVELOPER_PORTAL_URL>/billing?tx_ref=RMB-...&status=...` (or on your `redirectUrl`, with `tx_ref` added by Flutterwave). If `DEVELOPER_PORTAL_URL` isn't set on the server and you sent no `redirectUrl`, the merchant sees a simple Riderr page with the result instead. Poll `GET /api/merchant/billing/payments/:reference` until `status` is `successful` or `failed`.
 3. Then refresh the billing summary and the invoices.
 
 Payments are applied to the **oldest** open invoice first, so the invoice shows as `paid` by itself.
@@ -466,7 +479,7 @@ Payments are applied to the **oldest** open invoice first, so the invoice shows 
 |---|---|---|
 | 409 | `INVOICE_PAID` | Nothing is due on that invoice |
 | 404 | `INVOICE_NOT_FOUND` | The invoice doesn't exist |
-| 400 | `VALIDATION_FAILED` | `amount` is outside ₦100 to ₦10,000,000 |
+| 400 | `VALIDATION_FAILED` | `amount` is outside ₦100 to ₦100,000 |
 | 502 | `PAYMENT_UNAVAILABLE` | Flutterwave is down |
 
 ---
@@ -650,7 +663,8 @@ Example:
   - [ ] Postpaid: current period, outstanding, overdue banner, **Pay now**, and the invoice list.
 - [ ] Invoice detail page with the charges, **Pay** and **Print**.
 - [ ] Payment return page: poll the payment, then refresh the billing summary and invoices.
-- [ ] Deliveries list and detail: show `merchantCommission`.
+- [ ] Deliveries list and detail: show `merchantCommission`, and the delivery code with its QR (no pickup code).
+- [ ] Top-up form: ₦100 to ₦100,000.
 
 **Admin panel**
 - [ ] Merchant pricing page: a form for all the rates and a live preview (`/pricing/preview`).

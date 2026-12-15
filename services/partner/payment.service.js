@@ -24,7 +24,7 @@ import { MerchantError, pageParams, pagination } from "./common.js";
 
 export const REFERENCE_PREFIX = "RMB-";
 export const MIN_PAYMENT = 100;
-export const MAX_PAYMENT = 10_000_000;
+export const MAX_PAYMENT = 100_000; // per online payment; pay more in several payments or by bank transfer
 const EXPIRE_AFTER_MS = 24 * 60 * 60 * 1000;
 const CHECK_EVERY_MS = 60 * 1000;
 
@@ -69,10 +69,10 @@ export const startPayment = async (partner, user, body = {}) => {
     await applyPayments(partner);
     const inv = await getInvoice(body.invoiceId, partner._id);
     if (inv.amountDue <= 0) throw new MerchantError(409, "INVOICE_PAID", `Invoice ${inv.number} is already paid`);
-    amount = inv.amountDue;
+    amount = Math.min(inv.amountDue, MAX_PAYMENT); // larger invoices are paid in parts
   } else if (amount === undefined || amount === null || amount === "") {
     if (billing.owed <= 0) throw new MerchantError(400, "VALIDATION_FAILED", "amount is required (you don't owe anything right now)");
-    amount = billing.owed;
+    amount = Math.min(billing.owed, MAX_PAYMENT);
   }
   amount = Math.ceil(Number(amount));
   if (!Number.isFinite(amount) || amount < MIN_PAYMENT || amount > MAX_PAYMENT) {

@@ -17,10 +17,15 @@ export const codesRequired = () => process.env.DELIVERY_REQUIRE_CODES !== "false
 const STAGES = { pickup: "P", dropoff: "D" };
 const newCode = () => String(crypto.randomInt(0, 1000000)).padStart(6, "0");
 
-/** Fields to set on a new delivery. */
-export const newHandoverCodes = () => ({
-  pickup: { code: newCode(), attempts: 0 },
+/**
+ * Fields to set on a new delivery. Merchant API deliveries have no pickup
+ * code ({ pickup: false }): the rider collects from the shop without one,
+ * and only the drop-off code is checked.
+ */
+export const newHandoverCodes = ({ pickup = true } = {}) => ({
+  ...(pickup ? { pickup: { code: newCode(), attempts: 0 } } : {}),
   dropoff: { code: newCode(), attempts: 0 },
+  pickupCodeRequired: !!pickup,
 });
 
 /** What a QR code holds: RIDERR|<deliveryId>|P|<code> (P = pickup, D = drop-off). */
@@ -87,19 +92,20 @@ export const verifyHandover = async (deliveryId, stage, input, { session } = {})
 /** For the customer: both codes and their QR text. */
 export const getHandoverCodes = async (deliveryId) => {
   const d = await Delivery.findById(deliveryId).select("+handover.pickup.code +handover.dropoff.code").lean();
-  if (!d?.handover?.pickup?.code) return null;
-  const view = (stage) => ({
+  if (!d?.handover?.pickup?.code && !d?.handover?.dropoff?.code) return null;
+  const view = (stage) => d.handover[stage]?.code ? ({
     code: d.handover[stage].code,
     qr: qrPayload(d._id, stage, d.handover[stage].code),
     verified: !!d.handover[stage].verifiedAt,
     verifiedAt: d.handover[stage].verifiedAt || null,
     locked: !!d.handover[stage].lockedAt,
-  });
+  }) : null;
   return {
     deliveryId: d._id,
     referenceId: d.referenceId,
-    pickup: { ...view("pickup"), who: "Give this to the rider when they collect the item" },
-    dropoff: { ...view("dropoff"), who: "The recipient gives this to the rider when the item arrives" },
+    pickupCodeRequired: !!view("pickup"),
+    pickup: view("pickup") ? { ...view("pickup"), who: "Give this to the rider when they collect the item" } : null,
+    dropoff: view("dropoff") ? { ...view("dropoff"), who: "The recipient gives this to the rider when the item arrives" } : null,
   };
 };
 

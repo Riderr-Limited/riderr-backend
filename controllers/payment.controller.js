@@ -1608,6 +1608,43 @@ export const completeAndSettlePayment = async (req, res) => {
 };
 
 
+/** Escape text for the small HTML pages below. */
+const htmlText = (v) => String(v ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+
+/**
+ * Back from Flutterwave after a merchant payment (reference RMB-...). Confirm it
+ * now, then send the merchant to the developer portal's billing page, or show
+ * the result here when no portal address is set.
+ */
+const merchantPaymentReturn = async (res, reference) => {
+  let payment = null;
+  try {
+    payment = await confirmMerchantPayment(reference, { source: "return" });
+  } catch (e) {
+    console.error("Merchant payment check on return failed:", e.message);
+  }
+  const status = payment?.status || "not_found";
+  const portal = (process.env.DEVELOPER_PORTAL_URL || "").replace(/\/+$/, "");
+  if (portal) {
+    return res.redirect(302, `${portal}/billing?tx_ref=${encodeURIComponent(reference)}&status=${encodeURIComponent(status)}`);
+  }
+  const page = {
+    successful: ["Payment received", `₦${Number(payment?.amount || 0).toLocaleString()} has been added to your Riderr account.`, "#059669"],
+    pending: ["Payment processing", "We're confirming your payment with the bank. Your balance updates within a few minutes.", "#D97706"],
+    failed: ["Payment not completed", payment?.failureReason || "The payment didn't go through. You can try again from the developer portal.", "#DC2626"],
+    expired: ["Payment expired", "This payment link expired. Start a new payment from the developer portal.", "#DC2626"],
+    not_found: ["Payment not found", "We couldn't find this payment. If you were charged, contact Riderr with the reference below.", "#DC2626"],
+  }[status] || ["Payment processing", "We're confirming your payment.", "#D97706"];
+  return res.status(status === "not_found" ? 404 : 200).send(`<!DOCTYPE html>
+<html><head><meta charset="utf-8"><title>${htmlText(page[0])}</title><meta name="viewport" content="width=device-width, initial-scale=1"></head>
+<body style="font-family: Arial, sans-serif; text-align: center; padding: 48px 20px;">
+  <h1 style="color: ${page[2]};">${htmlText(page[0])}</h1>
+  <p style="font-size: 18px; max-width: 460px; margin: 0 auto 16px;">${htmlText(page[1])}</p>
+  <p style="color: #555;">Reference: <code>${htmlText(reference)}</code></p>
+  <p style="color: #555;">You can close this page and return to the Riderr developer portal.</p>
+</body></html>`);
+};
+
 /**
  * @desc    Mobile payment callback handler
  * @route   GET /api/payments/mobile-callback
@@ -1634,6 +1671,9 @@ export const mobilePaymentCallback = async (req, res) => {
         </html>
       `);
     }
+
+    // A merchant paying Riderr from the developer portal (wallet top-up or invoice).
+    if (isMerchantPaymentReference(paymentReference)) return merchantPaymentReturn(res, paymentReference);
 
     let payment = await findPaymentByReference(paymentReference);
 

@@ -241,6 +241,8 @@ const deliverySchema = new mongoose.Schema({
   // Pickup and drop-off codes (services/delivery/handover.service.js). Codes
   // are hidden unless selected; the customer reads them via /codes.
   handover: {
+    // false for Merchant API deliveries: no pickup code, only the drop-off one.
+    pickupCodeRequired: { type: Boolean, default: true },
     pickup: {
       code: { type: String, select: false },
       attempts: { type: Number, default: 0 },

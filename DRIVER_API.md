@@ -514,7 +514,7 @@ Every delivery is **paid in the app before it reaches riders** (no cash on deliv
 |---|---|---|
 | Accept | `POST /deliveries/:deliveryId/accept` | `403 NOT_OFFERED_YET` (not in this rider's wave yet); `400` if someone else took it; `409 JOB_LIMIT_REACHED` / `JOB_TOO_FAR` / `ACTIVE_JOB` ([10](#several-jobs-at-once-up-to-3)); `400 SCHEDULED_USE_CLAIM` for a scheduled delivery |
 | Decline | `POST /deliveries/:deliveryId/reject { "reason": "Too far" }` | Open requests only (`NOT_OPEN`). Declining is not a cancellation |
-| Picked up | `POST /deliveries/:deliveryId/start { "code": "482913" }` | **The sender's pickup code** (see below) |
+| Picked up | `POST /deliveries/:deliveryId/start { "code": "482913" }` | **The sender's pickup code** (see below). Not for merchant deliveries: when `handover.pickupCodeRequired` is `false`, skip the code screen and send `{}` |
 | Delivered | `POST /deliveries/:deliveryId/complete { "code": "730146" }` | **The recipient's delivery code** |
 | Current jobs | `GET /driver/active-jobs` (all), `GET /deliveries/driver/active` | |
 | History | `GET /deliveries/driver/my-deliveries` (or `GET /driver/deliveries`) | |
