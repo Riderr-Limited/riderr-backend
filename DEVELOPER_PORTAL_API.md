@@ -52,7 +52,9 @@ Merchants' own developers integrate with the **Merchant API**, documented separa
   "password": "atleast8chars",
   "website": "https://adafashion.ng",
   "businessAddress": "1 Allen Avenue, Ikeja, Lagos",
-  "cacNumber": "RC1234567"
+  "cacNumber": "RC1234567",
+  "billingMode": "prepaid",
+  "billingPeriod": "monthly"
 }
 ```
 
@@ -64,6 +66,8 @@ Merchants' own developers integrate with the **Merchant API**, documented separa
 | `password` | Required. At least 8 characters |
 | `website` | Optional. A full URL with `https://` |
 | `businessAddress`, `cacNumber` | Optional. Riderr uses them to approve the business, so encourage merchants to fill them in |
+| `billingMode` | Optional. `prepaid` (default) or `postpaid`: how the business pays Riderr. No approval needed; it can be changed later in [Billing settings](#billing-settings) |
+| `billingPeriod` | Optional. `weekly` or `monthly` (default): the postpaid invoice period |
 
 **Response (201):** `data.user`, `data.merchant` (the [account](#get-merchantaccount)) and `nextStep: "verify_email"`. No tokens are returned: a 6-digit code is emailed.
 
@@ -384,12 +388,36 @@ The merchant's own commission, added on top of Riderr's fee in every quote (the 
 
 ## 9. Billing
 
-Live mode only. The merchant collects delivery fees from its shoppers, and pays Riderr in one of two ways (`billingMode`, set by Riderr):
+Live mode only. The merchant collects delivery fees from its shoppers, and pays Riderr in one of two ways (`billingMode`). **The merchant chooses** at sign-up or in [Billing settings](#billing-settings), with no approval. An admin can also change it, and lock it:
 
 - **Riderr Prepaid** (`prepaid`, the default): the merchant **funds its delivery wallet first**, online, on this screen. Each successful delivery is deducted automatically. With too little balance, new live orders are refused with `402 INSUFFICIENT_BALANCE`.
 - **Riderr Postpaid** (`postpaid`): the merchant sends deliveries without paying upfront. Riderr records each charge, and at the end of each billing period (`billingPeriod`: weekly or monthly) issues an **invoice**, due `paymentTermsDays` later. An overdue invoice stops new live orders (`402 INVOICE_OVERDUE`).
 
 Show the screen for the merchant's mode: **Wallet** (prepaid) or **Invoices** (postpaid). Both show the statement.
+
+### Billing settings
+
+**`GET /merchant/billing/settings`**
+
+```json
+{ "success": true, "data": { "billingMode": "prepaid", "billingPeriod": "monthly", "paymentTermsDays": 7, "creditLimit": 0, "billingLocked": false } }
+```
+
+**`PUT /merchant/billing/settings`** with `{ "billingMode"?: "prepaid" | "postpaid", "billingPeriod"?: "weekly" | "monthly" }`. The change applies at once, with no approval.
+
+- **Response:** the settings plus the [billing summary](#get-merchantbilling), and a `message` to show (e.g. "You're now on postpaid: deliveries are invoiced at the end of each billing period.").
+- **Switching to postpaid:** invoicing starts from that moment. Any prepaid balance left is used against the first charges.
+- **Switching back to prepaid:** only once nothing is owed. Otherwise `409 BALANCE_OUTSTANDING` with `owed`: pay first (`POST /billing/payments` with `{}`), then switch.
+- **Riderr-only settings:** `paymentTermsDays` and `creditLimit` can only be set by Riderr. Sending them returns `400 VALIDATION_FAILED`.
+- **Locked:** when `billingLocked` is `true`, Riderr has fixed the settings, and changes return `403 BILLING_LOCKED`. Disable the form and show "Set by Riderr. Contact Riderr to change it."
+
+The account also has `billingLocked`.
+
+**Screen:** a "How you pay" card with two choices, each with its description:
+- **Prepaid:** "Fund your delivery wallet, and each delivery is deducted automatically."
+- **Postpaid:** "Send deliveries now, and get an invoice every week or month."
+
+For postpaid, add a Weekly / Monthly choice.
 
 ### `GET /merchant/billing`
 
@@ -561,6 +589,8 @@ The statement, newest first:
 | 409 | `CANNOT_CANCEL`, `STATUS_CHANGED` | Cancel |
 | 404 | `INVOICE_NOT_FOUND` | Invoices |
 | 409 | `INVOICE_PAID` | Paying an invoice that's already paid |
+| 409 | `BALANCE_OUTSTANDING` | Switching to prepaid while owing (`owed` included) |
+| 403 | `BILLING_LOCKED` | Changing billing settings Riderr has locked |
 | 502 | `PAYMENT_UNAVAILABLE` | Top up / pay now |
 | 429 | `RATE_LIMITED` | Sign-up |
 

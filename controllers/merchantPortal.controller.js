@@ -16,6 +16,7 @@ import { getBillingSummary, listEntries } from "../services/partner/ledger.servi
 import { startPayment, listPayments, getPayment } from "../services/partner/payment.service.js";
 import { listInvoices, getInvoice, applyPayments } from "../services/partner/invoice.service.js";
 import { getRates, ratesView, readCommission } from "../services/partner/pricing.service.js";
+import { applySignupBillingChoice, applyMerchantBillingChoice, billingSettingsView } from "../services/partner/billingSettings.js";
 import { checkWebhookUrl, sendTestPing, listEvents, resendEvent } from "../services/partner/webhook.service.js";
 import {
   MerchantError, requireString, optionalString, requirePhone, requireCoords, parseMode, isObjectId,
@@ -39,6 +40,9 @@ export const signupMerchant = async (req, res) => {
   if (typeof b.password !== "string" || b.password.length < 8) throw new MerchantError(400, "VALIDATION_FAILED", "password must be at least 8 characters");
   const website = optionalString(b.website, "website", 300);
   if (website && !validator.isURL(website, { require_protocol: true })) throw new MerchantError(400, "VALIDATION_FAILED", "website must be a full URL, e.g. https://shop.example.com");
+  // Optional: how the business wants to pay (prepaid by default). No approval needed.
+  const signupBilling = { mode: "prepaid", period: "monthly" };
+  applySignupBillingChoice({ billing: signupBilling }, b);
 
   const exists = await User.exists({ $or: [{ email }, { phone }] });
   if (exists) throw new MerchantError(409, "ACCOUNT_EXISTS", "An account with this email or phone number already exists. Log in instead, or use different details.");
@@ -77,6 +81,7 @@ export const signupMerchant = async (req, res) => {
             businessAddress: optionalString(b.businessAddress, "businessAddress", 300),
             cacNumber: optionalString(b.cacNumber, "cacNumber", 50),
             status: "pending_review",
+            billing: signupBilling,
           },
         ],
         { session }
@@ -380,6 +385,24 @@ export const putCommission = async (req, res) => {
   req.partner.commission = c;
   await req.partner.save();
   ok(res, c);
+};
+
+/** GET /billing/settings : how the business pays (prepaid or postpaid). */
+export const getBillingSettings = async (req, res) => {
+  ok(res, billingSettingsView(req.partner));
+};
+
+/** PUT /billing/settings { billingMode?, billingPeriod? } : the merchant chooses, no approval needed. */
+export const putBillingSettings = async (req, res) => {
+  const { modeChanged } = await applyMerchantBillingChoice(req.partner, req.body || {});
+  await req.partner.save();
+  ok(res, { ...billingSettingsView(req.partner), ...(await getBillingSummary(req.partner)) }, 200, {
+    message: modeChanged
+      ? (req.partner.billing.mode === "postpaid"
+        ? "You're now on postpaid: deliveries are invoiced at the end of each billing period."
+        : "You're now on prepaid: top up your wallet to send live deliveries.")
+      : "Billing settings saved",
+  });
 };
 
 /** GET /pricing : the rates Riderr prices merchant deliveries with (read-only). */

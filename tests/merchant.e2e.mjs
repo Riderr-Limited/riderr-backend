@@ -553,6 +553,50 @@ r = await call("PATCH", `/admin/partners/${partner._id}/billing`, { token: at, b
 r = await call("POST", `/admin/partners/${partner._id}/invoices`, { token: at });
 check(r.status === 409 && r.json.code === "NOT_POSTPAID", "prepaid merchants aren't invoiced", r.json);
 
+console.log("\n14. Merchants choose prepaid or postpaid themselves; admins can override and lock");
+r = await call("POST", "/merchant/signup", { body: { businessName: "Bello Stores", contactName: "Bello Sani", email: "bello@shop.test", phone: "08012340000", password: "password123", billingMode: "weekly" } });
+check(r.status === 400, "sign-up: bad billingMode refused", r.json);
+r = await call("POST", "/merchant/signup", { body: { businessName: "Bello Stores", contactName: "Bello Sani", email: "bello@shop.test", phone: "08012340000", password: "password123", billingMode: "postpaid", billingPeriod: "weekly" } });
+check(r.status === 201, "sign-up choosing postpaid", r.json);
+const bello = await Partner.findOne({ contactEmail: "bello@shop.test" }).lean();
+check(bello.billing.mode === "postpaid" && bello.billing.period === "weekly" && !!bello.billing.postpaidSince && bello.status === "pending_review", "postpaid from sign-up, before approval", bello.billing);
+r = await call("PATCH", `/admin/partners/${bello._id}/approve`, { token: at, body: { note: "ok" } });
+check(r.status === 200 && r.json.data.billingMode === "postpaid" && r.json.data.billingPeriod === "weekly", "approval keeps the merchant's own choice", r.json.data);
+
+r = await call("GET", "/merchant/billing/settings", { token: mt });
+check(r.status === 200 && r.json.data.billingMode === "prepaid" && r.json.data.billingLocked === false, "merchant reads its billing settings", r.json);
+r = await call("PUT", "/merchant/billing/settings", { token: mt, body: {} });
+check(r.status === 400, "empty change refused", r.json);
+r = await call("PUT", "/merchant/billing/settings", { token: mt, body: { creditLimit: 1000000 } });
+check(r.status === 400 && /only be changed by Riderr/.test(r.json.message), "merchant can't set its own credit limit", r.json);
+r = await call("PUT", "/merchant/billing/settings", { token: mt, body: { billingMode: "free" } });
+check(r.status === 400, "bad mode refused", r.json);
+const switchedAt = new Date();
+r = await call("PUT", "/merchant/billing/settings", { token: mt, body: { billingMode: "postpaid", billingPeriod: "monthly" } });
+check(r.status === 200 && r.json.data.billingMode === "postpaid" && r.json.data.billingPeriod === "monthly" && r.json.data.postpaid && /postpaid/.test(r.json.message), "merchant switches itself to postpaid, no approval", r.json);
+check((await Partner.findById(partner._id).lean()).billing.postpaidSince >= switchedAt, "invoicing starts from the switch");
+r = await call("GET", "/merchant/billing", { token: mt });
+const owedBeforeSwitch = r.json.data.owed;
+check(owedBeforeSwitch > 0, "merchant still owes from before", r.json.data);
+r = await call("PUT", "/merchant/billing/settings", { token: mt, body: { billingMode: "prepaid" } });
+check(r.status === 409 && r.json.code === "BALANCE_OUTSTANDING" && r.json.owed === owedBeforeSwitch, "can't go back to prepaid while owing", r.json);
+await call("POST", `/admin/partners/${partner._id}/settlements`, { token: at, body: { amount: owedBeforeSwitch, paymentReference: "TRF-10" } });
+r = await call("PUT", "/merchant/billing/settings", { token: mt, body: { billingMode: "prepaid" } });
+check(r.status === 200 && r.json.data.billingMode === "prepaid" && r.json.data.available !== null, "paid up: back to prepaid", r.json);
+
+r = await call("PATCH", `/admin/partners/${partner._id}/billing`, { token: at, body: { billingLocked: "yes" } });
+check(r.status === 400, "admin: billingLocked must be a boolean", r.json);
+r = await call("PATCH", `/admin/partners/${partner._id}/billing`, { token: at, body: { billingMode: "postpaid", billingLocked: true } });
+check(r.status === 200 && r.json.data.billingMode === "postpaid" && r.json.data.billingLocked === true, "admin sets postpaid and locks it", r.json);
+r = await call("PUT", "/merchant/billing/settings", { token: mt, body: { billingPeriod: "weekly" } });
+check(r.status === 403 && r.json.code === "BILLING_LOCKED", "locked: merchant can't change it", r.json);
+r = await call("GET", "/merchant/account", { token: mt });
+check(r.json.data.billingLocked === true && r.json.data.billingMode === "postpaid", "account shows the lock", r.json.data);
+r = await call("PATCH", `/admin/partners/${partner._id}/billing`, { token: at, body: { billingMode: "prepaid", billingLocked: false } });
+check(r.status === 200 && r.json.data.billingMode === "prepaid" && r.json.data.billingLocked === false, "admin sets prepaid and unlocks", r.json);
+r = await call("PUT", "/merchant/billing/settings", { token: mt, body: { billingPeriod: "weekly" } });
+check(r.status === 200 && r.json.data.billingPeriod === "weekly", "unlocked: merchant can change it again", r.json);
+
 console.log(`\n${failures ? `${failures} FAILED` : "ALL PASSED"}`);
 await new Promise((res) => setTimeout(res, 1000)); // let queued change-stream syncs finish
 server.close();
