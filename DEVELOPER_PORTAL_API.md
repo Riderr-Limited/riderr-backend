@@ -457,7 +457,7 @@ For postpaid, add a Weekly / Monthly choice.
 - **`currentPeriod`:** charges so far this period, invoiced on `invoiceOn` (midnight, Lagos time). Show "This month so far: ₦18,400 (11 deliveries). Invoice on 1 Jan."
 - **`invoicesDue`:** what's outstanding on issued invoices; **`overdue`:** the part past its due date. When `overdue` > 0, show a red banner: "Your invoice is overdue. New deliveries are paused until it's paid." with **Pay now**.
 - **`owed`:** everything not yet paid (invoices + current period). A negative number is credit in the merchant's favour.
-- **`creditLimit`:** 0 means no limit. `creditAvailable` is `null` when there's no limit.
+- **`creditLimit`:** New merchants start at ₦100,000; Riderr can change it. 0 means no limit. `creditAvailable` is `null` when there's no limit.
 
 ### Invoices (postpaid)
 

@@ -111,7 +111,8 @@ const PartnerSchema = new mongoose.Schema(
       mode: { type: String, enum: ["prepaid", "postpaid"], default: "prepaid" },
       // Postpaid only. New live orders are refused once what the merchant owes (plus the fees
       // of its live orders still in progress) would go past this. 0 = no limit.
-      creditLimit: { type: Number, default: 0, min: 0 },
+      // New merchants start at ₦100,000; an admin can raise, lower or remove it.
+      creditLimit: { type: Number, default: 100_000, min: 0 },
       // Postpaid: charges are invoiced at the end of each period (Lagos time),
       // due paymentTermsDays later. An overdue invoice stops new live orders.
       period: { type: String, enum: ["weekly", "monthly"], default: "monthly" },
