@@ -16,6 +16,7 @@ import { getBillingSummary, listEntries } from "../services/partner/ledger.servi
 import { startPayment, listPayments, getPayment } from "../services/partner/payment.service.js";
 import { listInvoices, getInvoice, applyPayments } from "../services/partner/invoice.service.js";
 import { getRates, ratesView, readCommission } from "../services/partner/pricing.service.js";
+import { activeCards, cardView } from "../services/pricing/fareEngine.js";
 import { applySignupBillingChoice, applyMerchantBillingChoice, billingSettingsView } from "../services/partner/billingSettings.js";
 import { checkWebhookUrl, sendTestPing, listEvents, resendEvent } from "../services/partner/webhook.service.js";
 import {
@@ -408,7 +409,12 @@ export const putBillingSettings = async (req, res) => {
 /** GET /pricing : the rates Riderr prices merchant deliveries with (read-only). */
 export const getMerchantRates = async (req, res) => {
   const { updatedBy, ...rates } = ratesView(await getRates());
-  ok(res, rates);
+  // City rate cards: deliveries picked up inside one are priced with it instead.
+  const rateCards = (await activeCards()).filter((c) => c.vehicleType === "bike").map((c) => {
+    const { updatedBy: _u, active: _a, ...v } = cardView(c);
+    return v;
+  });
+  ok(res, { ...rates, rateCards });
 };
 
 // ---------------------------------------------------------------------------

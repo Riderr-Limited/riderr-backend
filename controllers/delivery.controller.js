@@ -20,6 +20,26 @@ import { scheduleFromBooking, notOnHold, listMarketplace, claimScheduled, unclai
 import { priceDelivery, PricingError } from "../services/delivery/pricing.service.js";
 import { openRequestsQuery, radiusFromQuery, requestRadiusKm, isPayable } from "../services/delivery/openRequests.service.js";
 
+/** The fare lines the app shows under the total. */
+const fareBreakdownLines = (fare, distanceKm) => {
+  const line = (label, amount, details) => ({ label, amount, formatted: `${Number(amount || 0).toLocaleString()}`, ...(details ? { details } : {}) });
+  const b = fare.breakdown;
+  if (!b) {
+    return [line("Base Fare", fare.baseFare), line("Distance Charge", fare.distanceFare, `${distanceKm.toFixed(1)} km`)];
+  }
+  const lines = [
+    line("Base Fare", b.baseFare, b.includedKm ? `includes the first ${b.includedKm} km` : undefined),
+    line("Distance Charge", b.distanceFare, `${b.chargeableKm} km x ₦${(b.chargeableKm ? b.distanceFare / b.chargeableKm : 0).toLocaleString()}`),
+    line("Pickup Charge", b.pickupDifficultyCharge),
+    line("Traffic Allowance", b.trafficAllowance, b.trafficLevel === "heavy" ? "heavy traffic" : undefined),
+    line("Service Charge", b.serviceCharge),
+  ];
+  if (b.demandMultiplier !== 1) lines.push(line("Demand Adjustment", Math.round((b.calculatedFare - b.subtotal) * 100) / 100, `x${b.demandMultiplier}`));
+  if (b.minimumAdjustment > 0) lines.push(line("Minimum Fare Adjustment", b.minimumAdjustment, `minimum fare ₦${b.minimumFare.toLocaleString()}`));
+  else if (b.roundingAdjustment > 0) lines.push(line("Rounding", b.roundingAdjustment));
+  return lines;
+};
+
 // Notify all admin users
 const notifyAdmins = async (title, message, data = {}) => {
   try {
@@ -2423,6 +2443,8 @@ export const calculateDeliveryFare = async (req, res) => {
           totalFare: fareDetails.totalFare,
           currency: "NGN",
           formatted: `${fareDetails.totalFare.toLocaleString()}`,
+          pricingMethod: priced.pricingMethod,
+          ...(fareDetails.breakdown ? { breakdown: fareDetails.breakdown } : {}),
         },
         distance: {
           km: parseFloat(distance.toFixed(2)),
@@ -2462,19 +2484,7 @@ export const calculateDeliveryFare = async (req, res) => {
             rating: d.rating,
           })),
         },
-        fareBreakdown: [
-          {
-            label: "Base Fare",
-            amount: fareDetails.baseFare,
-            formatted: `${fareDetails.baseFare.toLocaleString()}`,
-          },
-          {
-            label: "Distance Charge",
-            amount: fareDetails.distanceFare,
-            formatted: `${fareDetails.distanceFare.toLocaleString()}`,
-            details: `${distance.toFixed(1)} km`,
-          },
-        ],
+        fareBreakdown: fareBreakdownLines(fareDetails, distance),
         recommendations: {
           canProceed: nearbyDriversCount > 0 && distance >= 0.1 && distance <= 100,
           message: nearbyDriversCount > 0 
@@ -2683,6 +2693,7 @@ export const createDeliveryRequest = async (req, res) => {
         totalFare: fareDetails.totalFare,
         currency: "NGN",
         quoteId: quoteId || null,
+        ...(fareDetails.breakdown ? { breakdown: fareDetails.breakdown } : {}),
       },
 
       estimatedDistanceKm: distance,

@@ -1,15 +1,20 @@
 // services/partner/pricing.service.js
-// How merchant deliveries are priced (Merchant API quotes). The customer app
-// keeps its own road-distance pricing (services/delivery/pricing.service.js).
+// How merchant deliveries are priced (Merchant API quotes).
 //
 //   km  = Haversine (straight-line) distance pickup -> drop-off x distanceMultiplier
+//
+// When the pickup is inside a city's rate card (services/pricing/fareEngine.js,
+// e.g. Kano motorcycles: minimum ₦1,500), the fee comes from that card, as for
+// the customer app. Elsewhere:
+//
 //   fee = max(minimumFare, baseFare + km x pricePerKm + chargeable kg x pricePerKg + item surcharge)
 //         rounded up to roundTo
 //
-// The rates are one document (models/merchantPricing.model.js) that admins
-// change; every quote keeps a copy of the rates it used.
+// The merchant rates are one document (models/merchantPricing.model.js) that
+// admins change; every quote keeps a copy of the rates it used.
 import MerchantPricing from "../../models/merchantPricing.model.js";
 import { MerchantError } from "./common.js";
+import { findRateCard, computeFare, cardView } from "../pricing/fareEngine.js";
 
 export const ITEM_TYPES = ["parcel", "document", "fragile", "electronic", "perishable", "furniture"];
 const NUMBER_FIELDS = ["baseFare", "pricePerKm", "minimumFare", "pricePerKg", "freeWeightKg", "distanceMultiplier", "minDistanceMeters", "maxDistanceKm", "roundTo", "averageSpeedKmh"];
@@ -118,14 +123,20 @@ export const priceMerchantDelivery = async ({ pickup, dropoff, itemType = "parce
   if (km > rates.maxDistanceKm) {
     throw new MerchantError(400, "DISTANCE_TOO_LONG", `Delivery distance is ${km} km; the maximum is ${rates.maxDistanceKm} km`, { distanceKm: km, maxDistanceKm: rates.maxDistanceKm });
   }
-  const fare = feeFor(rates, { km, weightKg: itemWeight, itemType });
-  return {
-    fare,
-    distanceKm: km,
-    straightLineKm: Math.round(straight * 100) / 100,
-    durationMin: Math.max(1, Math.ceil((km / rates.averageSpeedKmh) * 60)),
-    rates: ratesView(rates),
-  };
+  const durationMin = Math.max(1, Math.ceil((km / rates.averageSpeedKmh) * 60));
+  const common = { distanceKm: km, straightLineKm: Math.round(straight * 100) / 100, durationMin };
+
+  // Merchant deliveries go by motorcycle.
+  const card = await findRateCard(pickup, "bike");
+  if (card) {
+    const engine = computeFare(card, { km });
+    return {
+      ...common,
+      fare: { ...engine, weightFare: 0, itemSurcharge: 0, breakdown: engine },
+      rates: { ...ratesView(rates), method: "rate_card", rateCard: cardView(card) },
+    };
+  }
+  return { ...common, fare: feeFor(rates, { km, weightKg: itemWeight, itemType }), rates: ratesView(rates) };
 };
 
 // ---------------------------------------------------------------------------

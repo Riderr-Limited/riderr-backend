@@ -33,6 +33,8 @@ The billing-summary, ledger, payments, settlements and adjustments endpoints alr
 
 ## 1. Merchant pricing
 
+> **City rate cards come first.** A pickup inside a city's rate card area (Kano motorcycles: minimum ₦1,500, ₦800 base including 3 km, then ₦150/km) is priced with that card, for both the customer app and merchants. Endpoints: `/api/admin/pricing/rate-cards`, documented in [RATE_CARDS_API.md](RATE_CARDS_API.md). The merchant rates in this section apply only outside every card's area; the merchant distance settings (`distanceMultiplier`, `minDistanceMeters`, `maxDistanceKm`, `averageSpeedKmh`) apply everywhere.
+
 Merchant API deliveries are priced by **straight-line distance**, using the rates below. The customer app keeps its own pricing.
 
 ```text
@@ -163,7 +165,7 @@ All fields are optional. Without `billingMode`, the merchant keeps the mode it c
 | `billingMode` | `prepaid` or `postpaid` | `prepaid` |
 | `billingPeriod` | `weekly` (Monday to Sunday) or `monthly` (calendar month), in Lagos time | `monthly` |
 | `paymentTermsDays` | Whole number, 0 to 90: how many days after an invoice is issued it falls due | `7` |
-| `creditLimit` | Naira. 0 = no limit (postpaid only) | `0` |
+| `creditLimit` | Naira. 0 = no limit (postpaid only) | `100000` |
 | `billingLocked` | `true`: the merchant can no longer change its own mode or period (it gets `403 BILLING_LOCKED`). `false`: it can again | `false` |
 
 - **Body:** send at least one field. Sending none returns `400 VALIDATION_FAILED`.

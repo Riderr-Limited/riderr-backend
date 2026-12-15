@@ -11,6 +11,7 @@ import newDeliveryRoutes from "./routes/newDelivery.routes.js";
 import testRoutes from "./routes/test.routes.js";
 import partnerDeliveryRoutes from "./routes/partnerDelivery.routes.js";
 import partnerAdminRoutes from "./routes/partnerAdmin.routes.js";
+import pricingAdminRoutes from "./routes/pricingAdmin.routes.js";
 import merchantPortalRoutes from "./routes/merchantPortal.routes.js";
 import whatsappRoutes from "./routes/whatsapp.routes.js";
 import inviteRoutes from "./routes/invite.routes.js";
@@ -205,6 +206,7 @@ app.get("/api/docs.json", (req, res) => res.json(swaggerSpec));
 app.use("/api/partner/v1", partnerDeliveryRoutes); // merchant's server, secret key
 app.use("/api/merchant", merchantPortalRoutes);    // developer portal, merchant login
 app.use("/api/admin/partners", partnerAdminRoutes);
+app.use("/api/admin/pricing", pricingAdminRoutes);      // delivery rate cards (city + vehicle)
 
 /**
  * API Routes

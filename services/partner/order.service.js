@@ -180,7 +180,7 @@ const createLive = async (partner, quote, input, idempotencyKey) => {
             recipientName: input.recipient.name,
             recipientPhone: input.recipient.phone,
             itemDetails: { type: quote.item?.type || "parcel", description: input.item.description || undefined, weight: quote.item?.weight || 1, value: input.item.value },
-            fare: { baseFare: quote.fare.baseFare, distanceFare: quote.fare.distanceFare, totalFare: fee, currency: quote.fare.currency || "NGN" },
+            fare: { baseFare: quote.fare.baseFare, distanceFare: quote.fare.distanceFare, totalFare: fee, currency: quote.fare.currency || "NGN", ...(quote.fare.breakdown ? { breakdown: quote.fare.breakdown } : {}) },
             estimatedDistanceKm: quote.distanceKm,
             estimatedDurationMin: quote.durationMin,
             // Paid for dispatch purposes: the merchant owes the fee instead.
@@ -270,7 +270,7 @@ const createTest = async (partner, quote, input, idempotencyKey) => {
       name: input.recipient.name, phone: input.recipient.phone, instructions: input.dropoffInstructions || undefined,
     },
     itemDetails: { type: quote.item?.type || "parcel", description: input.item.description || undefined, weight: quote.item?.weight || 1, value: input.item.value },
-    fare: { baseFare: quote.fare.baseFare, distanceFare: quote.fare.distanceFare, totalFare: quote.fare.totalFare, currency: quote.fare.currency || "NGN" },
+    fare: { baseFare: quote.fare.baseFare, distanceFare: quote.fare.distanceFare, totalFare: quote.fare.totalFare, currency: quote.fare.currency || "NGN", ...(quote.fare.breakdown ? { breakdown: quote.fare.breakdown } : {}) },
     estimatedDistanceKm: quote.distanceKm,
     estimatedDurationMin: quote.durationMin,
     handover: { pickupCodeRequired: false, dropoff: { code: codes.dropoff.code } },

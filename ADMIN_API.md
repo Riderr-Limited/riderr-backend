@@ -886,7 +886,7 @@ Check `businessAddress`, `cacNumber` and `website` before approving.
 | `PATCH /:partnerId/suspend` | `{ reason }` (required) | `suspended`: both modes stop at once. Deliveries already sent carry on |
 | `PATCH /:partnerId/activate` | `{ note? }` | Undoes a suspension or rejection |
 | `PATCH /:partnerId/billing` | `{ billingMode?, billingPeriod?, paymentTermsDays?, creditLimit?, billingLocked? }` | `billingMode`: `prepaid` or `postpaid`. `billingPeriod`: `weekly` or `monthly` (default). `paymentTermsDays`: 0 to 90 (default 7). `billingLocked`: `true` stops the merchant changing its own settings (`false` lets it again). Switching to postpaid starts invoicing from that moment. When the mode changes, the merchant is notified and emailed. Returns `{ billingMode, billingPeriod, paymentTermsDays, creditLimit, billingLocked, ...billing summary }` |
-| `PATCH /:partnerId/credit-limit` | `{ creditLimit }` | Postpaid only. In naira; `0` = no limit. Once what the merchant owes plus the fees of its deliveries in progress would pass the limit, new orders get `402 CREDIT_LIMIT_REACHED` |
+| `PATCH /:partnerId/credit-limit` | `{ creditLimit }` | Postpaid only. In naira; `0` = no limit. New merchants start at `100000`. Once what the merchant owes plus the fees of its deliveries in progress would pass the limit, new orders get `402 CREDIT_LIMIT_REACHED` |
 
 ### Money
 
@@ -914,6 +914,8 @@ Invoice: `id`, `partnerId`, `number` (`INV-YYYYMMDD-XXXXXX`), `periodStart`, `pe
 To bill a failed delivery or waive a fee for a postpaid merchant, add an adjustment: it goes on the next invoice.
 
 ### Merchant pricing
+
+> **City rate cards come first.** Deliveries picked up inside a city's rate card area (Kano motorcycles: minimum ₦1,500) are priced with that card, for both the customer app and merchants. Manage cards at `/api/admin/pricing/rate-cards`: see [RATE_CARDS_API.md](RATE_CARDS_API.md). The merchant rates below apply outside every card's area.
 
 Merchant API quotes use these rates (the customer app has its own). Changes apply to new quotes within 30 seconds; quotes already given keep their fee.
 

@@ -1024,7 +1024,7 @@ Response:
 
 | Step | Endpoint | Notes |
 |---|---|---|
-| Fare | `POST /deliveries/calculate-fare { pickupLat, pickupLng, dropoffLat, dropoffLng, itemType?, itemWeight? }` | Call it only once a drop-off is chosen. `400 LOCATIONS_TOO_CLOSE` when the two points are under 100 m apart (`distanceMeters`, and `received` echoes the coordinates sent) |
+| Fare | `POST /deliveries/calculate-fare { pickupLat, pickupLng, dropoffLat, dropoffLng, itemType?, itemWeight? }` | Call it only once a drop-off is chosen. In a city with a rate card (Kano: minimum ₦1,500), `data.fare.pricingMethod` is `rate_card`, `data.fare.breakdown` has every component, and `data.fareBreakdown` lists the lines to show ([RATE_CARDS_API.md](RATE_CARDS_API.md)). `400 LOCATIONS_TOO_CLOSE` when the two points are under 100 m apart (`distanceMeters`, and `received` echoes the coordinates sent) |
 | Book | `POST /deliveries/request` | `{ pickupAddress, pickupLat, pickupLng, dropoffAddress, dropoffLat, dropoffLng, recipientName, recipientPhone, itemType, itemDescription?, scheduledFor? }`. Leave out `paymentMethod` (or send `"checkout"`). `"cash"` is refused with `400 CASH_NOT_ACCEPTED`. Response always has `data.deliveryId`, `data.payment.reference` and `nextAction: "open_checkout"`, also when no riders are online |
 | Pay | `POST /payments/checkout { deliveryId }` | Use `data.deliveryId` from the booking (or send `{ "reference": data.payment.reference }`). The delivery goes to riders as soon as it's paid |
 | Codes | `GET /deliveries/:deliveryId/codes` | The pickup and delivery codes ([below](#pickup-and-delivery-codes)) |
