@@ -106,7 +106,8 @@ const PartnerSchema = new mongoose.Schema(
 
     billing: {
       // prepaid: the merchant tops up first and each live order is paid from
-      // that balance. postpaid: the merchant pays afterwards (credit limit).
+      // that balance. postpaid: the merchant pays afterwards, by invoice.
+      // The merchant chooses (sign-up or portal); an admin can change it and lock it.
       mode: { type: String, enum: ["prepaid", "postpaid"], default: "prepaid" },
       // Postpaid only. New live orders are refused once what the merchant owes (plus the fees
       // of its live orders still in progress) would go past this. 0 = no limit.
@@ -117,6 +118,8 @@ const PartnerSchema = new mongoose.Schema(
       paymentTermsDays: { type: Number, default: 7, min: 0, max: 90 },
       postpaidSince: { type: Date, default: null }, // charges from then on are invoiced
       lastInvoicedThrough: { type: Date, default: null },
+      // Set by an admin: the merchant can no longer change its billing settings.
+      locked: { type: Boolean, default: false },
     },
 
     lastUsedAt: { type: Date, default: null },
@@ -187,6 +190,7 @@ PartnerSchema.methods.toPortalJSON = function () {
     paymentTermsDays: this.billing?.paymentTermsDays ?? 7,
     commission: { type: this.commission?.type || "none", value: this.commission?.value || 0 },
     creditLimit: this.billing?.creditLimit || 0,
+    billingLocked: !!this.billing?.locked,
     createdAt: this.createdAt,
   };
 };

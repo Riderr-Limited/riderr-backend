@@ -844,7 +844,7 @@ Counts per collection: `{ users, drivers, companies, deliveries, payments, suppo
 
 Online shops that send deliveries from their own website through the [Merchant API](MERCHANT_API.md). They sign up themselves in the developer portal and can use test mode straight away. **An admin approves them before they can send real (live) deliveries.**
 
-**How money works:** the merchant collects the delivery fee (plus its own commission, which Riderr doesn't touch) from its shopper with the goods. Riderr gets its fee in one of two ways (`billingMode`):
+**How money works:** the merchant collects the delivery fee (plus its own commission, which Riderr doesn't touch) from its shopper with the goods. Riderr gets its fee in one of two ways (`billingMode`). **Merchants choose for themselves** (at sign-up or in the portal), with no approval. You can change it for any merchant, and set `billingLocked: true` so only admins can change it:
 - **Prepaid** (`prepaid`, the default): the merchant funds its delivery wallet online in the developer portal (Flutterwave checkout) **before** sending live orders. Each order must fit in what's left of the balance after the fees of its orders in progress, otherwise it's refused (`402 INSUFFICIENT_BALANCE`). Riderr is never owed money.
 - **Postpaid** (`postpaid`): the merchant sends deliveries without paying upfront. Charges are recorded as they happen, and at the end of each billing period (`billingPeriod`: weekly Monday-Sunday, or monthly; Lagos time) an **invoice** is issued automatically, due `paymentTermsDays` later (default 7). While an invoice is overdue, new live orders are refused (`402 INVOICE_OVERDUE`). The merchant is emailed when an invoice is issued and once when it becomes overdue. Optional credit limit on top. Use it for merchants you trust.
 
@@ -881,11 +881,11 @@ Check `businessAddress`, `cacNumber` and `website` before approving.
 
 | Endpoint | Body | Effect |
 |---|---|---|
-| `PATCH /:partnerId/approve` | `{ billingMode?, billingPeriod?, paymentTermsDays?, creditLimit?, note? }` | `active`: live keys can be created. The merchant is notified and emailed (told to top up if prepaid, or its invoice period if postpaid). `billingMode` defaults to `prepaid` |
+| `PATCH /:partnerId/approve` | `{ billingMode?, billingPeriod?, paymentTermsDays?, creditLimit?, billingLocked?, note? }` | `active`: live keys can be created. The merchant is notified and emailed (told to top up if prepaid, or its invoice period if postpaid). Without `billingMode`, the merchant keeps the mode it chose |
 | `PATCH /:partnerId/reject` | `{ reason }` (required, the merchant sees it) | `rejected`: no API access in either mode |
 | `PATCH /:partnerId/suspend` | `{ reason }` (required) | `suspended`: both modes stop at once. Deliveries already sent carry on |
 | `PATCH /:partnerId/activate` | `{ note? }` | Undoes a suspension or rejection |
-| `PATCH /:partnerId/billing` | `{ billingMode?, billingPeriod?, paymentTermsDays?, creditLimit? }` | `billingMode`: `prepaid` or `postpaid`. `billingPeriod`: `weekly` or `monthly` (default). `paymentTermsDays`: 0 to 90 (default 7). Switching to postpaid starts invoicing from that moment. Returns `{ billingMode, billingPeriod, paymentTermsDays, ...billing summary }` |
+| `PATCH /:partnerId/billing` | `{ billingMode?, billingPeriod?, paymentTermsDays?, creditLimit?, billingLocked? }` | `billingMode`: `prepaid` or `postpaid`. `billingPeriod`: `weekly` or `monthly` (default). `paymentTermsDays`: 0 to 90 (default 7). `billingLocked`: `true` stops the merchant changing its own settings (`false` lets it again). Switching to postpaid starts invoicing from that moment. When the mode changes, the merchant is notified and emailed. Returns `{ billingMode, billingPeriod, paymentTermsDays, creditLimit, billingLocked, ...billing summary }` |
 | `PATCH /:partnerId/credit-limit` | `{ creditLimit }` | Postpaid only. In naira; `0` = no limit. Once what the merchant owes plus the fees of its deliveries in progress would pass the limit, new orders get `402 CREDIT_LIMIT_REACHED` |
 
 ### Money

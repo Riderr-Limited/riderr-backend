@@ -15,6 +15,7 @@ import { listPayments } from "../services/partner/payment.service.js";
 import { listInvoices, getInvoice, generateInvoice, applyPayments } from "../services/partner/invoice.service.js";
 import { getRates, ratesView, updateRates, feeFor } from "../services/partner/pricing.service.js";
 import { MerchantError, pageParams, pagination, parseMode } from "../services/partner/common.js";
+import { applyAdminBillingSettings, billingSettingsView } from "../services/partner/billingSettings.js";
 
 const ok = (res, data, status = 200, extra = {}) => res.status(status).json({ success: true, ...extra, data });
 
@@ -46,47 +47,23 @@ const tellMerchant = async (p, title, message) => {
   }
 };
 
-const readBillingMode = (value) => {
-  if (!["prepaid", "postpaid"].includes(value)) throw new MerchantError(400, "VALIDATION_FAILED", "billingMode must be prepaid or postpaid");
-  return value;
-};
-
 /** "You now owe ₦x" or "Your balance is now ₦x", depending on how the merchant pays. */
 const balanceLine = (billing) =>
   billing.mode === "prepaid"
     ? `Your balance is now ₦${Math.max(0, billing.balance).toLocaleString()}.`
     : `You now owe ₦${Math.max(0, billing.owed).toLocaleString()}.`;
 
-/**
- * Apply billing settings from a request body (approve, PATCH billing).
- * Switching to postpaid starts invoicing from now.
- */
-const applyBillingSettings = (p, b) => {
-  if (b.billingMode !== undefined) {
-    const mode = readBillingMode(b.billingMode);
-    if (mode === "postpaid" && p.billing.mode !== "postpaid") {
-      p.billing.postpaidSince = new Date();
-      p.billing.lastInvoicedThrough = new Date();
-    }
-    p.billing.mode = mode;
-  }
-  if (b.creditLimit !== undefined) p.billing.creditLimit = readCreditLimit(b.creditLimit);
-  if (b.billingPeriod !== undefined) {
-    if (!["weekly", "monthly"].includes(b.billingPeriod)) throw new MerchantError(400, "VALIDATION_FAILED", "billingPeriod must be weekly or monthly");
-    p.billing.period = b.billingPeriod;
-  }
-  if (b.paymentTermsDays !== undefined) {
-    const n = Number(b.paymentTermsDays);
-    if (!Number.isInteger(n) || n < 0 || n > 90) throw new MerchantError(400, "VALIDATION_FAILED", "paymentTermsDays must be a whole number of days from 0 to 90");
-    p.billing.paymentTermsDays = n;
-  }
-};
-
 const readCreditLimit = (value) => {
   const n = Number(value);
   if (!Number.isFinite(n) || n < 0) throw new MerchantError(400, "VALIDATION_FAILED", "creditLimit must be 0 (no limit) or more, in naira");
   return Math.round(n);
 };
+
+/** What the merchant is told when Riderr changes how it pays. */
+const billingModeMessage = (p) =>
+  p.billing?.mode === "postpaid"
+    ? `Riderr records your delivery charges and sends you an invoice every ${p.billing.period === "weekly" ? "week" : "month"}, due ${p.billing.paymentTermsDays ?? 7} days after it's issued.`
+    : "Top up your Riderr balance in the developer portal (Billing): each live delivery is paid from it.";
 
 /** GET /api/admin/partners?status=&search=&page= */
 export const listPartners = async (req, res) => {
@@ -130,19 +107,19 @@ export const getPartner = async (req, res) => {
   ok(res, await adminView(await loadPartner(req.params.partnerId), { withBilling: true }));
 };
 
-/** PATCH /:partnerId/approve { billingMode?, billingPeriod?, paymentTermsDays?, creditLimit?, note? }: live mode opens. */
+/**
+ * PATCH /:partnerId/approve { billingMode?, billingPeriod?, paymentTermsDays?, creditLimit?, billingLocked?, note? }: live mode opens.
+ * Without billingMode the merchant keeps the mode it chose itself.
+ */
 export const approvePartner = async (req, res) => {
   const p = await loadPartner(req.params.partnerId);
   if (p.status === "active") throw new MerchantError(409, "ALREADY_ACTIVE", "This merchant is already approved");
-  applyBillingSettings(p, req.body || {});
+  applyAdminBillingSettings(p, req.body || {});
   p.status = "active";
   p.suspendedReason = null;
   p.review = { reviewedBy: req.user._id, reviewedAt: new Date(), note: req.body?.note ? String(req.body.note).slice(0, 500) : null };
   await p.save();
-  const how = p.billing?.mode === "postpaid"
-    ? `Riderr records your delivery charges and sends you an invoice every ${p.billing.period === "weekly" ? "week" : "month"}, due ${p.billing.paymentTermsDays ?? 7} days after it's issued.`
-    : "Top up your Riderr balance in the developer portal (Billing): each live delivery is paid from it.";
-  await tellMerchant(p, "Your business is approved", `You can now create your live API key in the developer portal and start sending real deliveries. ${how}`);
+  await tellMerchant(p, "Your business is approved", `You can now create your live API key in the developer portal and start sending real deliveries. ${billingModeMessage(p)}`);
   ok(res, await adminView(p, { withBilling: true }), 200, { message: "Merchant approved: live mode is open" });
 };
 
@@ -190,21 +167,19 @@ export const setCreditLimit = async (req, res) => {
   ok(res, await getBillingSummary(p));
 };
 
-/** PATCH /:partnerId/billing { billingMode?, billingPeriod?, paymentTermsDays?, creditLimit? } */
+/** PATCH /:partnerId/billing { billingMode?, billingPeriod?, paymentTermsDays?, creditLimit?, billingLocked? } */
 export const setBilling = async (req, res) => {
   const p = await loadPartner(req.params.partnerId);
   const b = req.body || {};
-  if (["billingMode", "billingPeriod", "paymentTermsDays", "creditLimit"].every((k) => b[k] === undefined)) {
-    throw new MerchantError(400, "VALIDATION_FAILED", "Send billingMode, billingPeriod, paymentTermsDays and/or creditLimit");
+  if (["billingMode", "billingPeriod", "paymentTermsDays", "creditLimit", "billingLocked"].every((k) => b[k] === undefined)) {
+    throw new MerchantError(400, "VALIDATION_FAILED", "Send billingMode, billingPeriod, paymentTermsDays, creditLimit and/or billingLocked");
   }
-  applyBillingSettings(p, b);
+  const { modeChanged } = applyAdminBillingSettings(p, b);
   await p.save();
-  ok(res, {
-    billingMode: p.billing.mode,
-    billingPeriod: p.billing.period,
-    paymentTermsDays: p.billing.paymentTermsDays,
-    ...(await getBillingSummary(p)),
-  });
+  if (modeChanged) {
+    await tellMerchant(p, `Your account is now ${p.billing.mode}`, `Riderr changed how your business pays for deliveries. ${billingModeMessage(p)}`);
+  }
+  ok(res, { ...billingSettingsView(p), ...(await getBillingSummary(p)) });
 };
 
 // ---------------------------------------------------------------------------

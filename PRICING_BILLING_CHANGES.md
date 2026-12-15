@@ -28,7 +28,7 @@ Only what's new or changed. Everything else is unchanged; see the full docs:
 1. [Quotes: new fields](#1-quotes-new-fields) (portal fee calculator and the Merchant API)
 2. [Portal: commission](#2-portal-commission)
 3. [Portal: rates](#3-portal-rates)
-4. [Portal: billing (prepaid and postpaid)](#4-portal-billing)
+4. [Portal: billing (prepaid and postpaid)](#4-portal-billing), including [choosing prepaid or postpaid](#choosing-prepaid-or-postpaid)
 5. [Portal: invoices](#5-portal-invoices)
 6. [Portal: paying](#6-portal-paying)
 7. [Admin: pricing](#7-admin-pricing)
@@ -265,6 +265,70 @@ When `available` is low, show a warning: "Top up to keep sending deliveries."
 
 The statement (`GET /api/merchant/billing/ledger`) is unchanged and works in both modes.
 
+### Choosing prepaid or postpaid
+
+**Merchants choose for themselves, with no admin approval.** An admin can still change it, and lock it.
+
+**At sign-up:** `POST /api/merchant/signup` accepts two optional fields:
+- `billingMode`: `prepaid` (default) or `postpaid`;
+- `billingPeriod`: `weekly` or `monthly` (default).
+
+Approval keeps the merchant's choice.
+
+#### `GET /api/merchant/billing/settings`
+
+```json
+{
+  "success": true,
+  "data": { "billingMode": "prepaid", "billingPeriod": "monthly", "paymentTermsDays": 7, "creditLimit": 0, "billingLocked": false }
+}
+```
+
+#### `PUT /api/merchant/billing/settings`
+
+```json
+{ "billingMode": "postpaid", "billingPeriod": "weekly" }
+```
+
+Both fields are optional, but send at least one. The change applies immediately.
+
+**Response (200):** the settings, plus the billing summary from above, plus a `message` to show.
+
+```json
+{
+  "success": true,
+  "message": "You're now on postpaid: deliveries are invoiced at the end of each billing period.",
+  "data": {
+    "billingMode": "postpaid",
+    "billingPeriod": "weekly",
+    "paymentTermsDays": 7,
+    "creditLimit": 0,
+    "billingLocked": false,
+    "mode": "postpaid",
+    "owed": 0,
+    "postpaid": { "...": "as above" }
+  }
+}
+```
+
+**Rules:**
+- **Switching to postpaid:** invoicing starts from that moment. Any wallet balance left is used against the first charges.
+- **Switching back to prepaid:** only allowed once nothing is owed. Otherwise the response is `409 BALANCE_OUTSTANDING`, with `owed`. Offer **Pay now** (`POST /billing/payments` with `{}`), then let the merchant switch.
+- **Riderr-only settings:** `paymentTermsDays` and `creditLimit` can only be set by Riderr. Sending them returns `400 VALIDATION_FAILED`.
+- **Locked settings:** `billingLocked: true` means Riderr has fixed the settings. Changes return `403 BILLING_LOCKED`.
+
+`GET /api/merchant/account` also returns `billingLocked`.
+
+**UI:** a "How you pay" card with two choices:
+- **Prepaid:** "Fund your delivery wallet, and each delivery is deducted automatically."
+- **Postpaid:** "Send deliveries now, and get an invoice every week or month." Shown with a Weekly / Monthly choice.
+
+When `billingLocked` is true:
+- disable the card;
+- show "Set by Riderr. Contact Riderr to change it."
+
+Add the same choice to the sign-up form.
+
 ---
 
 ## 5. Portal: invoices
@@ -471,7 +535,7 @@ This shows what a delivery would cost at the current rates. Use it as a live pre
 
 ## 8. Admin: billing settings
 
-Two endpoints take the billing settings:
+Merchants pick prepaid or postpaid themselves (see [§4](#choosing-prepaid-or-postpaid)). Admins can override it on any merchant, and lock it. Two endpoints take the billing settings:
 - `PATCH /api/admin/partners/:partnerId/approve`. Body: `{ billingMode?, billingPeriod?, paymentTermsDays?, creditLimit?, note? }`.
 - `PATCH /api/admin/partners/:partnerId/billing`. Body: `{ billingMode?, billingPeriod?, paymentTermsDays?, creditLimit? }`. Send at least one field.
 
@@ -481,6 +545,7 @@ Two endpoints take the billing settings:
 | `billingPeriod` | `weekly` (Monday to Sunday) or `monthly` (calendar month), Lagos time | `monthly` |
 | `paymentTermsDays` | whole number, 0 to 90: how many days after the invoice is issued it is due | 7 |
 | `creditLimit` | naira, 0 = no limit | 0 |
+| `billingLocked` | `true`: the merchant can't change its own settings; `false`: it can again | `false` |
 
 Switching to `postpaid` starts recording charges for invoicing from that moment.
 
@@ -554,6 +619,8 @@ This invoices everything not invoiced yet, immediately (for example when an agre
 | 409 | `NOT_POSTPAID` | Admin `POST /:partnerId/invoices` | | |
 | 409 | `NOTHING_TO_INVOICE` | Admin `POST /:partnerId/invoices` | | |
 | 400 | `DISTANCE_TOO_LONG` | Quotes | | The drop-off is too far. |
+| 409 | `BALANCE_OUTSTANDING` | `PUT /billing/settings` (to prepaid) | `owed` | Pay first, then switch. |
+| 403 | `BILLING_LOCKED` | `PUT /billing/settings` | | Riderr has fixed the settings. |
 
 Example:
 
@@ -577,6 +644,7 @@ Example:
 - [ ] Fee calculator: Riderr fee, the commission, **shopper pays**, and a "Minimum fare" tag. Optionally a per-quote commission override.
 - [ ] "Delivery rates" card (`GET /pricing`).
 - [ ] "Your commission" settings (`GET`/`PUT /commission`).
+- [ ] "How you pay" choice (`GET`/`PUT /billing/settings`), also on the sign-up form; disabled when `billingLocked`.
 - [ ] Billing, switched on `mode`:
   - [ ] Prepaid: wallet balance, available, in progress, low-balance warning, **Top up**.
   - [ ] Postpaid: current period, outstanding, overdue banner, **Pay now**, and the invoice list.
@@ -586,6 +654,6 @@ Example:
 
 **Admin panel**
 - [ ] Merchant pricing page: a form for all the rates and a live preview (`/pricing/preview`).
-- [ ] Merchant billing form: mode, period, terms, credit limit (on approval and on the merchant page).
+- [ ] Merchant billing form: mode, period, terms, credit limit and a **Lock** switch (on approval and on the merchant page).
 - [ ] Invoices page for all merchants, with a status filter (default view: overdue).
 - [ ] Merchant page: an invoices tab and an "Invoice now" button.

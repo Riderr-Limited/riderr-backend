@@ -15,7 +15,7 @@ import {
   signupMerchant, loadMerchant, getAccount, updateAccount, getKeys, rollKey,
   listLocations, addLocation, updateLocation, deleteLocation,
   getWebhooks, setWebhook, rollWebhookSecret, testWebhook, getWebhookEvents, postResendEvent,
-  getDeliveries, getDelivery, getDeliveryCodes, postCancelDelivery, postQuote, getBilling, getLedger, postPayment, getPayments, getPaymentStatus, getCommission, putCommission, getMerchantRates, getInvoices, getInvoiceById,
+  getDeliveries, getDelivery, getDeliveryCodes, postCancelDelivery, postQuote, getBilling, getLedger, postPayment, getPayments, getPaymentStatus, getCommission, putCommission, getMerchantRates, getInvoices, getInvoiceById, getBillingSettings, putBillingSettings,
 } from "../controllers/merchantPortal.controller.js";
 
 const router = express.Router();
@@ -42,6 +42,8 @@ validateObjectIds(router);
  *               phone: { type: string }
  *               password: { type: string, minLength: 8 }
  *               website: { type: string }
+ *               billingMode: { type: string, enum: [prepaid, postpaid], description: "How the business pays Riderr. Default prepaid" }
+ *               billingPeriod: { type: string, enum: [weekly, monthly], description: "Postpaid invoice period. Default monthly" }
  */
 router.post(
   "/signup",
@@ -82,6 +84,8 @@ router.get("/deliveries/:deliveryId/codes", getDeliveryCodes);
 router.post("/deliveries/:deliveryId/cancel", postCancelDelivery);
 
 router.get("/billing", getBilling);
+router.get("/billing/settings", getBillingSettings);
+router.put("/billing/settings", putBillingSettings);
 router.get("/billing/ledger", getLedger);
 router.get("/billing/invoices", getInvoices);
 router.get("/billing/invoices/:invoiceId", getInvoiceById);

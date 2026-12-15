@@ -15,8 +15,8 @@ The admin-panel endpoints for merchant pricing, prepaid and postpaid billing, an
 | `GET` | `/pricing` | Current merchant delivery rates |
 | `PATCH` | `/pricing` | Change rates |
 | `GET` | `/pricing/preview?km=&weight=&itemType=` | Fee preview with the current rates |
-| `PATCH` | `/:partnerId/approve` | Approve a merchant and set its billing |
-| `PATCH` | `/:partnerId/billing` | Change a merchant's billing (prepaid or postpaid, period, terms, limit) |
+| `PATCH` | `/:partnerId/approve` | Approve a merchant (optionally override its billing) |
+| `PATCH` | `/:partnerId/billing` | Change a merchant's billing (prepaid or postpaid, period, terms, limit, lock) |
 | `GET` | `/billing/summary` | What every merchant owes or holds |
 | `GET` | `/invoices` | All merchants' invoices |
 | `GET` | `/invoices/:invoiceId` | One invoice with its charges |
@@ -136,6 +136,8 @@ Shows what a delivery would cost with the current rates.
 
 ## 2. Merchant billing settings
 
+**Merchants choose prepaid or postpaid themselves**, at sign-up or in the portal, with no admin approval. You can change it for any merchant at any time. With `billingLocked: true`, only admins can change it.
+
 Each merchant uses one of two billing modes:
 - **Prepaid** (the default). The merchant tops up a wallet in the developer portal, and each delivery is paid from it. When the balance is too low, new live orders are refused.
 - **Postpaid.** Charges are recorded as they happen. An invoice is issued at the end of each weekly or monthly period, due `paymentTermsDays` later. While any invoice is overdue, new live orders are refused.
@@ -145,15 +147,15 @@ Each merchant uses one of two billing modes:
 The approve endpoint (which already existed) now accepts billing fields.
 
 ```json
-{ "billingMode": "postpaid", "billingPeriod": "monthly", "paymentTermsDays": 7, "creditLimit": 0, "note": "Signed agreement" }
+{ "billingMode": "postpaid", "billingPeriod": "monthly", "paymentTermsDays": 7, "creditLimit": 0, "billingLocked": false, "note": "Signed agreement" }
 ```
 
-All fields are optional. The merchant is emailed: prepaid merchants are told to top up, postpaid merchants are told their invoice period and terms.
+All fields are optional. Without `billingMode`, the merchant keeps the mode it chose itself. The merchant is emailed: prepaid merchants are told to top up, postpaid merchants are told their invoice period and terms.
 
 ### `PATCH /:partnerId/billing`
 
 ```json
-{ "billingMode": "postpaid", "billingPeriod": "weekly", "paymentTermsDays": 3, "creditLimit": 50000 }
+{ "billingMode": "postpaid", "billingPeriod": "weekly", "paymentTermsDays": 3, "creditLimit": 50000, "billingLocked": true }
 ```
 
 | Field | Values | Default |
@@ -162,9 +164,12 @@ All fields are optional. The merchant is emailed: prepaid merchants are told to 
 | `billingPeriod` | `weekly` (Monday to Sunday) or `monthly` (calendar month), in Lagos time | `monthly` |
 | `paymentTermsDays` | Whole number, 0 to 90: how many days after an invoice is issued it falls due | `7` |
 | `creditLimit` | Naira. 0 = no limit (postpaid only) | `0` |
+| `billingLocked` | `true`: the merchant can no longer change its own mode or period (it gets `403 BILLING_LOCKED`). `false`: it can again | `false` |
 
 - **Body:** send at least one field. Sending none returns `400 VALIDATION_FAILED`.
 - **Switching to postpaid:** invoicing starts from that moment. Earlier charges are never invoiced.
+- **Mode changed:** the merchant gets a notification and an email.
+- **Unlike merchants, admins can switch a merchant that owes money to prepaid.** The debt then reduces its wallet balance, so it has to top up past it before sending live orders.
 
 ```json
 {
@@ -180,6 +185,7 @@ All fields are optional. The merchant is emailed: prepaid merchants are told to 
     "balance": 0,
     "available": null,
     "inProgress": { "orders": 0, "fees": 0 },
+    "billingLocked": true,
     "creditLimit": 50000,
     "creditAvailable": 50000,
     "postpaid": {
@@ -197,12 +203,12 @@ All fields are optional. The merchant is emailed: prepaid merchants are told to 
 ### Merchant detail: `GET /:partnerId`
 
 The merchant detail now also includes:
-- `billingMode`, `billingPeriod` and `paymentTermsDays`;
+- `billingMode`, `billingPeriod`, `paymentTermsDays` and `billingLocked`;
 - `commission: { type, value }`, the merchant's own commission setting. This is what the merchant adds on top of Riderr's fee and keeps; Riderr charges only its fee;
 - `billing`, the summary shown above (with `postpaid` for postpaid merchants).
 
 **UI:** a "Billing" card on the merchant page:
-- a Prepaid / Postpaid toggle;
+- a Prepaid / Postpaid toggle and a **Lock** switch ("Only Riderr can change this");
 - for Postpaid only: Period (Weekly or Monthly), Payment terms (days) and Credit limit;
 - figures: wallet balance for prepaid; current period, outstanding and overdue for postpaid.
 
@@ -373,8 +379,8 @@ Merchants see these errors when creating live orders. They're useful context for
 ## 7. Admin screens checklist
 
 - [ ] **Merchant pricing page:** the rates form and a preview panel.
-- [ ] **Approve dialog:** billing mode, plus period, terms and credit limit for postpaid.
-- [ ] **Merchant page, Billing card:** the mode toggle, the settings, and the figures for that mode.
+- [ ] **Approve dialog:** shows the merchant's chosen mode; optionally override it (plus period, terms, credit limit, lock).
+- [ ] **Merchant page, Billing card:** the mode toggle, the settings, the Lock switch, and the figures for that mode.
 - [ ] **Merchant page, Invoices tab:** the list, invoice detail, and an **Invoice now** button.
 - [ ] **Merchant page, money actions:** **Record payment** (settlement) and **Add adjustment**.
 - [ ] **Invoices page (all merchants):** a status filter (default: overdue), the business name, and a link to the merchant.

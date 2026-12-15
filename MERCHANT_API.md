@@ -4,7 +4,7 @@
 
 With the Merchant API, your shoppers pay once, on your site, for their goods and the delivery together. Your site asks Riderr for the delivery fee while the shopper enters their address, adds it to the order total, and sends Riderr the order once it's paid. Riderr's riders pick it up from you and deliver it. Your system gets an update at each step.
 
-You keep the money your shopper pays you, including the delivery fee and any commission you add on top. You pay Riderr either **prepaid** (from a wallet you top up) or **postpaid** (an invoice each billing period), as agreed with Riderr (see [Billing](#9-billing)).
+You keep the money your shopper pays you, including the delivery fee and any commission you add on top. You pay Riderr either **prepaid** (from a wallet you top up) or **postpaid** (an invoice each billing period). You choose which in the developer portal (see [Billing](#9-billing)).
 
 > **Riderr developers:** how to test this feature is in [TESTING.md](TESTING.md).
 
@@ -454,7 +454,7 @@ Cancel test deliveries with the normal cancel endpoint. A step that doesn't fit 
 
 ## 9. Billing
 
-You collect the delivery fee (and your commission) from your shopper with the rest of the order. You pay Riderr only its fee, in one of two ways. Riderr sets which one applies to your business; the portal shows it.
+You collect the delivery fee (and your commission) from your shopper with the rest of the order. You pay Riderr only its fee, in one of two ways. **You choose** at sign-up or any time in the portal (Billing → Settings), with no approval needed. Riderr may also set it for your business; the portal shows what applies.
 
 ### Riderr Prepaid
 
