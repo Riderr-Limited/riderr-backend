@@ -1,0 +1,97 @@
+# Deploys the backend to an AWS Lightsail server on every push to main.
+# One-time server setup and the required secrets are described in DEPLOY.md.
+#
+# Secrets:
+#   LIGHTSAIL_HOST     server static IP or hostname
+#   LIGHTSAIL_USER     SSH user (usually "ubuntu")
+#   LIGHTSAIL_SSH_KEY  private key that can log in as that user
+#   LIGHTSAIL_APP_DIR  optional, defaults to /home/ubuntu/riderr-backend
+
+name: Deploy to AWS Lightsail
+
+on:
+  push:
+    branches: ["main"]
+  workflow_dispatch:
+
+concurrency:
+  group: deploy-production
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+    env:
+      HOST: ${{ secrets.LIGHTSAIL_HOST }}
+      USER: ${{ secrets.LIGHTSAIL_USER }}
+      APP_DIR: ${{ secrets.LIGHTSAIL_APP_DIR || '/home/ubuntu/riderr-backend' }}
+    steps:
+      - name: Check that deploy secrets are set
+        id: check
+        run: |
+          if [ -z "$HOST" ] || [ -z "$USER" ]; then
+            echo "::notice::LIGHTSAIL_HOST / LIGHTSAIL_USER not set; skipping deploy. See DEPLOY.md."
+            echo "ready=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "ready=true" >> "$GITHUB_OUTPUT"
+          fi
+
+      - uses: actions/checkout@v4
+        if: steps.check.outputs.ready == 'true'
+
+      - name: Set up SSH
+        if: steps.check.outputs.ready == 'true'
+        run: |
+          mkdir -p ~/.ssh
+          echo "${{ secrets.LIGHTSAIL_SSH_KEY }}" > ~/.ssh/deploy_key
+          chmod 600 ~/.ssh/deploy_key
+          ssh-keyscan -H "$HOST" >> ~/.ssh/known_hosts
+
+      - name: Upload code
+        if: steps.check.outputs.ready == 'true'
+        # node_modules is committed with Windows binaries, so it is never
+        # copied; the server installs its own. Uploads and .env live only on
+        # the server, and excluded paths are protected from --delete.
+        run: |
+          rsync -az --delete \
+            -e "ssh -i ~/.ssh/deploy_key" \
+            --exclude '/.git/' \
+            --exclude '/.github/' \
+            --exclude '/node_modules/' \
+            --exclude '/uploads/' \
+            --exclude '/private_uploads/' \
+            --exclude '/.env' \
+            --exclude '/riderr-backend/' \
+            --exclude '/tests/' \
+            ./ "$USER@$HOST:$APP_DIR/"
+
+      - name: Install dependencies and restart
+        if: steps.check.outputs.ready == 'true'
+        run: |
+          ssh -i ~/.ssh/deploy_key "$USER@$HOST" APP_DIR="$APP_DIR" 'bash -s' <<'REMOTE'
+          set -euo pipefail
+          cd "$APP_DIR"
+          if [ ! -f .env ]; then
+            echo "::error::$APP_DIR/.env is missing on the server. See DEPLOY.md."
+            exit 1
+          fi
+          npm ci --omit=dev --no-audit --no-fund
+          pm2 startOrReload ecosystem.config.cjs --update-env
+          pm2 save
+
+          PORT=$(grep -E '^PORT=' .env | cut -d= -f2 | tr -d '"\r' || true)
+          PORT=${PORT:-5000}
+          for i in $(seq 1 20); do
+            if curl -fsS "http://127.0.0.1:$PORT/api/health" >/dev/null; then
+              echo "Health check passed"
+              exit 0
+            fi
+            sleep 3
+          done
+          echo "::error::Health check failed. Recent logs:"
+          pm2 logs riderr-backend --lines 50 --nostream
+          exit 1
+          REMOTE
