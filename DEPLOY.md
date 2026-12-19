@@ -96,10 +96,35 @@ sudo certbot renew --dry-run      # renewal runs automatically; this only tests 
 
 - **Keep one instance.** The cron jobs in `jobs/` and the Socket.IO rooms assume a single
   process. Running more needs the Socket.IO Redis adapter and a lock around the cron jobs.
-- **Only one server per database may run the background jobs.** If two servers share the
-  database (for example Render and Lightsail while moving), set `RUN_JOBS=false` in the
-  `.env` of all but one of them, or dispatch, notifications and merchant webhooks run twice.
-  When unset, jobs run.
+
+## Several servers (failover)
+
+The app keeps an ordered list of servers and moves to the next one when the active server
+stops answering (`config/servers.ts` in the app). Every server shares the same MongoDB Atlas
+database. For a server to be part of that list:
+
+| Setting | Value |
+|---|---|
+| Same `.env` as the others | Especially `MONGODB_URL`, `JWT_SECRET` and `JWT_REFRESH_SECRET`: if they differ, users are logged out when the app switches server |
+| `BACKEND_URL` | **This server's own address**, e.g. `https://backapi.riderr.ng`. Payment callbacks go back to the server that started the payment. |
+| `SERVER_URLS` | The full list, in order, the same on every server, e.g. `https://backapi.riderr.ng,https://<google>,https://riderr-backend.onrender.com,https://<spare>`. The app downloads it from `GET /api/servers`, so a new backup server needs no app release. |
+| `SERVER_NAME` | Optional label shown in the logs, e.g. `aws` |
+| Atlas Network Access, Flutterwave IP whitelist | Add the server's IP |
+
+**Background jobs** run on exactly one server. The servers agree through a lock document in
+MongoDB (`joblocks` collection, see `utils/jobLeader.js`). If that server stops, another one
+takes over: within about 15 seconds after a clean shutdown, and within about a minute after a
+crash. Logs show `Background jobs: this server (...) is now running them`.
+`RUN_JOBS=false` keeps a server out of it entirely.
+
+**The Flutterwave webhook** can only point at one address. Point it at the preferred server.
+If that server is down, the payment-check job (`jobs/paymentReconcile.js`, on whichever
+server runs the jobs) asks Flutterwave about pending payments every 2 minutes, so payments are
+still confirmed.
+
+**Not shared yet:** uploaded files are saved on the disk of the server that received them, so
+they are missing on the other servers. Move them to shared storage (S3) before relying on
+failover.
 - **Uploads live on the server's disk.** They survive deploys and restarts, but not losing
   the instance. Turn on **automatic snapshots** for the instance in Lightsail, and plan to
   move uploads to S3 later.

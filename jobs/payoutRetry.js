@@ -2,7 +2,7 @@
 // Every 5 minutes: retry rider payouts that failed for a reason Riderr can fix
 // (empty payout balance, IP whitelist, transfers not enabled...), once their
 // retry time comes. See services/payments/payoutIssues.service.js.
-import cron from "node-cron";
+import cron from "../utils/jobLeader.js"; // node-cron, but runs only on the leader server
 import { retryFailedPayouts } from "../services/payments/payout.service.js";
 
 let running = false;

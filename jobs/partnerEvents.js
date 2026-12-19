@@ -7,7 +7,7 @@
 //   - hourly: postpaid invoices at the end of each period, overdue reminders;
 //   - a change stream, so updates normally go out within a second.
 // All of it is safe on several servers. See services/partner/events.service.js.
-import cron from "node-cron";
+import cron from "../utils/jobLeader.js"; // node-cron, but runs only on the leader server
 import Partner from "../models/partner.model.js";
 import { syncOpenPartnerDeliveries, watchPartnerDeliveries } from "../services/partner/events.service.js";
 import { processWebhookQueue } from "../services/partner/webhook.service.js";

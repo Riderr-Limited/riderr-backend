@@ -1,4 +1,4 @@
-import cron from 'node-cron';
+import cron from "../utils/jobLeader.js"; // node-cron, but runs only on the leader server
 import Delivery from '../models/delivery.models.js';
 import User from '../models/user.models.js';
 import { sendNotification } from '../utils/notification.js';

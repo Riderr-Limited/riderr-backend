@@ -3,7 +3,7 @@
 // offer unaccepted deliveries and rides to the next wave of riders, and
 // cancel rides nobody accepted in time.
 // See services/dispatch/dispatch.service.js.
-import cron from "node-cron";
+import cron from "../utils/jobLeader.js"; // node-cron, but runs only on the leader server
 import { processDispatchQueue } from "../services/dispatch/dispatch.service.js";
 
 let running = false;

@@ -132,6 +132,22 @@ app.get("/api/health", (req, res) => {
 });
 
 /**
+ * The app's server list, in the order to try them (first = preferred).
+ * The app ships with a built-in list and refreshes it from here, so a new
+ * backup server only needs adding to SERVER_URLS on the servers, not a new
+ * app release. SERVER_URLS: comma-separated base URLs, e.g.
+ *   https://backapi.riderr.ng,https://gcp.example.com,https://riderr-backend.onrender.com
+ */
+app.get("/api/servers", (req, res) => {
+  const servers = (process.env.SERVER_URLS || "")
+    .split(",")
+    .map((s) => s.trim().replace(/\/+$/, ""))
+    .filter((s) => /^https:\/\/[^\s/]+$/i.test(s));
+  res.set("Cache-Control", "public, max-age=300");
+  res.json({ success: true, data: { servers: [...new Set(servers)] } });
+});
+
+/**
  * Test endpoint
  */
 app.get("/api/test-cors", (req, res) => {
