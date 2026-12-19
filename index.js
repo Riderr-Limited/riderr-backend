@@ -1,10 +1,12 @@
+// Must be the first import: ES modules run every import before this file's
+// own code, so a dotenv.config() call further down would load .env only
+// after modules like utils/flutterwave.js had already read process.env.
+import "dotenv/config";
 import mongoose from "mongoose";
 import { setServers } from 'dns';
 setServers(['8.8.8.8', '8.8.4.4']);
 import { createServer } from "http";
 import { Server } from "socket.io";
-import dotenv from "dotenv";
- dotenv.config();
 import app from "./app.js";
 
 
