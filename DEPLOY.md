@@ -96,6 +96,10 @@ sudo certbot renew --dry-run      # renewal runs automatically; this only tests 
 
 - **Keep one instance.** The cron jobs in `jobs/` and the Socket.IO rooms assume a single
   process. Running more needs the Socket.IO Redis adapter and a lock around the cron jobs.
+- **Only one server per database may run the background jobs.** If two servers share the
+  database (for example Render and Lightsail while moving), set `RUN_JOBS=false` in the
+  `.env` of all but one of them, or dispatch, notifications and merchant webhooks run twice.
+  When unset, jobs run.
 - **Uploads live on the server's disk.** They survive deploys and restarts, but not losing
   the instance. Turn on **automatic snapshots** for the instance in Lightsail, and plan to
   move uploads to S3 later.

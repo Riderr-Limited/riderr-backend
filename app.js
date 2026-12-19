@@ -132,42 +132,6 @@ app.get("/api/health", (req, res) => {
 });
 
 /**
- * Temporary: Get server outbound IP (for Flutterwave whitelisting - REMOVE AFTER USE)
- */
-app.get("/api/my-ip", async (req, res) => {
-  const https = await import("https");
-  https.get("https://api.ipify.org?format=json", (resp) => {
-    let data = "";
-    resp.on("data", (chunk) => (data += chunk));
-    resp.on("end", () => res.json(JSON.parse(data)));
-  }).on("error", (err) => res.status(500).json({ error: err.message }));
-});
-
-/**
- * Debug endpoint for deployment
- */
-app.get("/api/debug", (req, res) => {
-  res.json({
-    success: true,
-    environment: process.env.NODE_ENV,
-    port: process.env.PORT,
-    frontendUrl: process.env.FRONTEND_URL,
-    backendUrl: process.env.BACKEND_URL,
-    corsOrigins: [
-      "http://localhost:3000",
-      "http://localhost:3001",
-      "https://riderr.ng",
-      "https://www.riderr.ng",
-      "https://riderrr.vercel.app",
-      process.env.FRONTEND_URL,
-      process.env.CLIENT_URL,
-    ].filter(Boolean),
-    requestOrigin: req.headers.origin,
-    timestamp: new Date().toISOString(),
-  });
-});
-
-/**
  * Test endpoint
  */
 app.get("/api/test-cors", (req, res) => {

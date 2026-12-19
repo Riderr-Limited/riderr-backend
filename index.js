@@ -145,14 +145,21 @@ const startServer = async () => {
       " Socket.IO initialized and all socket namespaces setup complete",
     );
 
-    // Start background jobs
-    startAutoExpireJob();
-    startNotifyUnassignedPartnerDeliveriesJob();
-    startDispatchWavesJob(() => app.get("io"));
-    startRiderProgramsJob();
-    startPayoutRetryJob();
-    startPaymentReconcileJob();
-    startPartnerEventsJob();
+    // Start background jobs. Only ONE server per database may run them, or
+    // dispatch, notifications and merchant webhooks happen twice. Set
+    // RUN_JOBS=false on any other server sharing the database (for example
+    // while moving hosts). Defaults to on.
+    if (process.env.RUN_JOBS?.trim().toLowerCase() === "false") {
+      console.warn(" Background jobs are OFF on this server (RUN_JOBS=false)");
+    } else {
+      startAutoExpireJob();
+      startNotifyUnassignedPartnerDeliveriesJob();
+      startDispatchWavesJob(() => app.get("io"));
+      startRiderProgramsJob();
+      startPayoutRetryJob();
+      startPaymentReconcileJob();
+      startPartnerEventsJob();
+    }
 
     // Store io instance BEFORE server starts so controllers can access it
     app.set("io", io);
