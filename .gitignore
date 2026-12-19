@@ -4,3 +4,9 @@ private_uploads/
 
 # The MongoDB binary downloaded by `npm test` (mongodb-memory-server).
 node_modules/.cache/
+
+# Dependencies: installed with npm ci, never committed.
+node_modules/
+
+# User uploads: they live on the server, not in git.
+uploads/
