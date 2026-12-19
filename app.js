@@ -132,39 +132,19 @@ app.get("/api/health", (req, res) => {
 });
 
 /**
- * Temporary: Get server outbound IP (for Flutterwave whitelisting - REMOVE AFTER USE)
+ * The app's server list, in the order to try them (first = preferred).
+ * The app ships with a built-in list and refreshes it from here, so a new
+ * backup server only needs adding to SERVER_URLS on the servers, not a new
+ * app release. SERVER_URLS: comma-separated base URLs, e.g.
+ *   https://backapi.riderr.ng,https://gcp.example.com,https://riderr-backend.onrender.com
  */
-app.get("/api/my-ip", async (req, res) => {
-  const https = await import("https");
-  https.get("https://api.ipify.org?format=json", (resp) => {
-    let data = "";
-    resp.on("data", (chunk) => (data += chunk));
-    resp.on("end", () => res.json(JSON.parse(data)));
-  }).on("error", (err) => res.status(500).json({ error: err.message }));
-});
-
-/**
- * Debug endpoint for deployment
- */
-app.get("/api/debug", (req, res) => {
-  res.json({
-    success: true,
-    environment: process.env.NODE_ENV,
-    port: process.env.PORT,
-    frontendUrl: process.env.FRONTEND_URL,
-    backendUrl: process.env.BACKEND_URL,
-    corsOrigins: [
-      "http://localhost:3000",
-      "http://localhost:3001",
-      "https://riderr.ng",
-      "https://www.riderr.ng",
-      "https://riderrr.vercel.app",
-      process.env.FRONTEND_URL,
-      process.env.CLIENT_URL,
-    ].filter(Boolean),
-    requestOrigin: req.headers.origin,
-    timestamp: new Date().toISOString(),
-  });
+app.get("/api/servers", (req, res) => {
+  const servers = (process.env.SERVER_URLS || "")
+    .split(",")
+    .map((s) => s.trim().replace(/\/+$/, ""))
+    .filter((s) => /^https:\/\/[^\s/]+$/i.test(s));
+  res.set("Cache-Control", "public, max-age=300");
+  res.json({ success: true, data: { servers: [...new Set(servers)] } });
 });
 
 /**

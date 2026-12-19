@@ -3,7 +3,7 @@
 // reminders, auto-offline at shift end, end of breaks).
 // Every 5 minutes: award bonuses earned from completed jobs.
 // See services/rider/*.js.
-import cron from "node-cron";
+import cron from "../utils/jobLeader.js"; // node-cron, but runs only on the leader server
 import { syncOnlineSessions } from "../services/rider/onlineTime.service.js";
 import { processSchedules } from "../services/rider/schedule.service.js";
 import { evaluateIncentives } from "../services/rider/incentives.service.js";

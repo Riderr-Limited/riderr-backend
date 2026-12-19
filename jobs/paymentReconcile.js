@@ -3,7 +3,7 @@
 // 1 minute to 24 hours, so a payment is confirmed even if the webhook never
 // arrives and the customer has closed the app.
 // See services/payments/paymentConfirm.service.js.
-import cron from "node-cron";
+import cron from "../utils/jobLeader.js"; // node-cron, but runs only on the leader server
 import { reconcilePendingPayments } from "../services/payments/paymentConfirm.service.js";
 
 let running = false;

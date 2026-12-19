@@ -22,6 +22,7 @@ import startPayoutRetryJob from "./jobs/payoutRetry.js";
 import startPaymentReconcileJob from "./jobs/paymentReconcile.js";
 import startPartnerEventsJob from "./jobs/partnerEvents.js";
 import { migrateUserIndexes } from "./utils/migrateUserIndexes.js";
+import { startJobLeaderElection, releaseJobLeader } from "./utils/jobLeader.js";
 
 import path from "path";
 import { fileURLToPath } from "url";
@@ -88,6 +89,9 @@ const gracefulShutdown = async (server, io) => {
       });
     }
 
+    // Hand the background jobs to another server straight away
+    await releaseJobLeader();
+
     // Close MongoDB connection
     await mongoose.connection.close();
     console.log(" MongoDB connection closed");
@@ -145,7 +149,11 @@ const startServer = async () => {
       " Socket.IO initialized and all socket namespaces setup complete",
     );
 
-    // Start background jobs
+    // Background jobs. Several servers can share this database: they agree
+    // through MongoDB on one of them to run the jobs, and another takes over
+    // within about a minute if it stops (utils/jobLeader.js). Every server
+    // registers the schedules; only the leader's ticks do anything.
+    // RUN_JOBS=false keeps this server from ever running them.
     startAutoExpireJob();
     startNotifyUnassignedPartnerDeliveriesJob();
     startDispatchWavesJob(() => app.get("io"));
@@ -153,6 +161,7 @@ const startServer = async () => {
     startPayoutRetryJob();
     startPaymentReconcileJob();
     startPartnerEventsJob();
+    startJobLeaderElection();
 
     // Store io instance BEFORE server starts so controllers can access it
     app.set("io", io);
