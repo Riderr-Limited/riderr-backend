@@ -23,11 +23,14 @@ export const MAX_LOOKUPS_PER_DAY = () => Number(process.env.KYC_PLATE_LOOKUPS_PE
 const DAY_MS = 24 * 60 * 60 * 1000;
 
 /** Uppercase, letters and digits only: "kan-123 ab" or "KAN/123/AB" -> "KAN123AB". Riders type separators as on the plate. */
-export const normalizePlate = (plate) => String(plate ?? "").toUpperCase().replace(/[\s\-\/.]+/g, "").trim();
+export const normalizePlate = (plate) => String(plate ?? "").toUpperCase().replace(/[^A-Z0-9]/g, "");
+
+/** Can be saved on the rider (POST /api/kyc/vehicle): 5-10 letters/digits, at least one letter. Same rule as the app. */
+export const isSavablePlate = (normalized) => /^(?=.*[A-Z])[A-Z0-9]{5,10}$/.test(normalized);
 
 // Prembly's pattern: ^[A-Za-z]{2,}[a-zA-Z0-9]{5,}$
 const PATTERN = /^[A-Z]{2,}[A-Z0-9]{5,}$/;
-export const isValidPlate = (normalized) => PATTERN.test(normalized);
+export const isValidPlate = (normalized) => PATTERN.test(normalized) && normalized.length <= 10;
 
 const escapeRegex = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 
