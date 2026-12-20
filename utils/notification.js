@@ -106,6 +106,30 @@ export const sendNotification = async ({
   }
 };
 
+/**
+ * Send one chunk. Expo refuses a request whose tokens belong to more than one
+ * Expo project (PUSH_TOO_MANY_EXPERIENCE_IDS), which happens when a user has
+ * app builds from two projects on different devices (e.g. while the app
+ * moves between Expo accounts). The error lists the tokens of each project,
+ * so resend each project's messages separately instead of losing them all.
+ */
+const sendChunkPerProject = async (chunk) => {
+  try {
+    const tickets = await expo.sendPushNotificationsAsync(chunk);
+    return chunk.map((m, i) => ({ token: m.to, ticket: tickets[i] }));
+  } catch (error) {
+    if (error?.code !== "PUSH_TOO_MANY_EXPERIENCE_IDS" || !error.details) throw error;
+    const out = [];
+    for (const projectTokens of Object.values(error.details)) {
+      const group = chunk.filter((m) => projectTokens.includes(m.to));
+      if (!group.length) continue;
+      const tickets = await expo.sendPushNotificationsAsync(group);
+      out.push(...group.map((m, i) => ({ token: m.to, ticket: tickets[i] })));
+    }
+    return out;
+  }
+};
+
 const sendPushNotification = async ({ tokens, title, body, data = {} }) => {
   try {
     const validTokens = tokens.filter(t => Expo.isExpoPushToken(t));
@@ -121,20 +145,20 @@ const sendPushNotification = async ({ tokens, title, body, data = {} }) => {
     }));
 
     const chunks = expo.chunkPushNotifications(messages);
-    const tickets = [];
+    const sent = []; // { token, ticket }
 
     for (const chunk of chunks) {
-      const ticketChunk = await expo.sendPushNotificationsAsync(chunk);
-      tickets.push(...ticketChunk);
+      sent.push(...(await sendChunkPerProject(chunk)));
     }
+    const tickets = sent.map((s) => s.ticket);
 
     // Handle errors and remove dead tokens
     const deadTokens = [];
-    tickets.forEach((ticket, i) => {
+    sent.forEach(({ token, ticket }) => {
       if (ticket.status === "error") {
-        console.error(` Push error for token ${validTokens[i]}:`, ticket.message);
+        console.error(` Push error for token ${token}:`, ticket.message);
         if (ticket.details?.error === "DeviceNotRegistered") {
-          deadTokens.push(validTokens[i]);
+          deadTokens.push(token);
         }
       }
     });
