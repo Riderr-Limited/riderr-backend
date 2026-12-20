@@ -20,7 +20,7 @@ import KycFile from "../../models/kycFile.model.js";
 import { encrypt, decrypt, encryptBuffer, decryptBuffer, hashIdentifier, generateToken, sha256 } from "../../utils/kycCrypto.js";
 import { getKycProvider, kycConfig } from "./index.js";
 import { saveDocuments, UPLOAD_FIELDS } from "../rider/documents.service.js";
-import { normalizePlate, plateInUse, lookupOnSave, plateView, plateForReview } from "./plate.service.js";
+import { normalizePlate, isSavablePlate, plateInUse, lookupOnSave, plateView, plateForReview } from "./plate.service.js";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 // Outside /uploads, which index.js serves publicly. Never expose this folder.
@@ -85,6 +85,8 @@ export const normaliseNgPhone = (raw) => {
 };
 
 const validNin = (nin) => /^\d{11}$/.test(String(nin || ""));
+// Riders paste NINs as printed ("1234 5678 901", "1234-5678-901"): drop the separators only.
+const cleanNin = (nin) => String(nin ?? "").replace(/[\s-]/g, "");
 
 const log = (driver, action, by, note) => {
   driver.kyc.history.push({ action, by, note, at: new Date() });
@@ -274,7 +276,7 @@ export const submitNin = async (user, { nin, consent }, ip) => {
   if (consent !== true) {
     throw new KycError("You must agree to let Riderr verify your identity with NIMC", 400, "CONSENT_REQUIRED");
   }
-  nin = String(nin || "").trim();
+  nin = cleanNin(nin);
   if (!validNin(nin)) throw new KycError("NIN must be exactly 11 digits", 400, "INVALID_NIN");
 
   const driver = await loadIndividualDriver(user._id, "+kyc.nin.hash +kyc.nin.encrypted");
@@ -458,7 +460,7 @@ export const submitVehicle = async (user, files = [], body = {}) => {
   }
   if (body.plateNumber !== undefined) {
     const plate = normalizePlate(body.plateNumber);
-    if (plate.length < 5) throw new KycError("Enter a valid plate number", 400, "INVALID_VEHICLE");
+    if (!isSavablePlate(plate)) throw new KycError("Enter a valid plate number, e.g. KAN123AB", 400, "INVALID_VEHICLE");
     if (await plateInUse(plate, driver._id)) {
       throw new KycError("That plate number is registered to another rider", 409, "PLATE_IN_USE");
     }
@@ -706,7 +708,7 @@ export const respondAsGuarantor = async (token, { accept, nin, consent }, ip) =>
 
   if (accept !== true) throw new KycError("Choose whether you accept to be a guarantor", 400);
   if (consent !== true) throw new KycError("You must agree to let Riderr verify your NIN with NIMC", 400, "CONSENT_REQUIRED");
-  nin = String(nin || "").trim();
+  nin = cleanNin(nin);
   if (!validNin(nin)) throw new KycError("NIN must be exactly 11 digits", 400, "INVALID_NIN");
   if (g.ninAttempts >= MAX_GUARANTOR_NIN_ATTEMPTS) {
     throw new KycError("Too many attempts. Ask the rider for a new link.", 429);
