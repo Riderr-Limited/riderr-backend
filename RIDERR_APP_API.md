@@ -360,6 +360,7 @@ Accepting a job that hasn't been offered to this rider yet returns `403 NOT_OFFE
 | Step | Endpoint | Notes |
 |---|---|---|
 | Accept | `POST /deliveries/:deliveryId/accept` | `403 NOT_OFFERED_YET`; `400` if another rider already took it. Also needs KYC, a bank account, and being under the commission limit |
+| Offer (negotiable requests) | `POST /deliveries/:deliveryId/offers { action: "accept" }` or `{ action: "counter", amount }`; withdraw with `DELETE /deliveries/:deliveryId/offers/mine` | Requests with `negotiable: true` take offers instead of `/accept` (`409 NEGOTIATED_USE_OFFERS`). The customer chooses, pays, then the rider gets `delivery:assigned`. See [NEGOTIATION_API.md](NEGOTIATION_API.md) |
 | Decline | `POST /deliveries/:deliveryId/reject` `{ "reason": "Too far" }` | Only open requests (`NOT_OPEN` otherwise). Declining doesn't count as a cancellation |
 | Picked up | `POST /deliveries/:deliveryId/start { "code" }` | The sender's pickup code: the 6 digits or the scanned QR text. `CODE_REQUIRED`, `CODE_INVALID` (`attemptsLeft`), `423 CODE_LOCKED` after 5 wrong tries. **When the delivery has `handover.pickupCodeRequired: false`** (merchant deliveries), don't ask for a code: send `{}` |
 | Delivered | `POST /deliveries/:deliveryId/complete { "code" }` | The recipient's delivery code, same rules ([details](DRIVER_API.md#pickup-and-delivery-codes-qr-or-6-digits)) |
@@ -1032,6 +1033,8 @@ Response:
 | Confirm received | `POST /payments/complete-and-settle/:deliveryId { "verified": true, "review": "optional text" }` | This releases the rider's payout |
 | Rate | `POST /deliveries/:deliveryId/rate { rating: 1-5, review? }` | |
 | Cancel | `POST /deliveries/:deliveryId/cancel { reason }` | Free before a rider accepts; 10% fee after a rider is assigned; 20% after pickup. Refunds are paid by the Riderr team, and the response says when |
+
+**Name your price (optional):** send `negotiate: true` and `offerAmount` with the booking. Riders then accept that price or send a counteroffer, the customer chooses one rider, and pays the agreed price. Full flow, endpoints and socket events for both apps: [NEGOTIATION_API.md](NEGOTIATION_API.md).
 
 **Rider cancellations:** the customer gets "Finding you another rider" (`delivery:redispatched`), and pays nothing extra. After 3 rider cancellations the delivery is cancelled with a full refund (`delivery:cancelled`).
 

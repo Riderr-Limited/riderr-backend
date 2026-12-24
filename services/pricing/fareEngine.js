@@ -38,6 +38,8 @@ export const DEFAULT_CARDS = [
     demandMultiplier: 1,
     minimumFare: 1500,
     roundTo: 50,
+    negotiationMinRatio: 0.7,
+    negotiationMaxRatio: 2,
   },
 ];
 
@@ -53,6 +55,8 @@ const NUMBER_LIMITS = {
   demandMultiplier: [0.5, 5],
   minimumFare: [0, 1_000_000],
   roundTo: [1, 1000],
+  negotiationMinRatio: [0.1, 1],
+  negotiationMaxRatio: [1, 10],
 };
 
 export const normalizeVehicleType = (v) => VEHICLE_ALIASES[String(v || "bike").toLowerCase()] || null;
@@ -188,6 +192,8 @@ export const cardView = (c) => ({
   demandMultiplier: c.demandMultiplier,
   minimumFare: c.minimumFare,
   roundTo: c.roundTo,
+  negotiationMinRatio: c.negotiationMinRatio ?? 0.7,
+  negotiationMaxRatio: c.negotiationMaxRatio ?? 2,
   currency: c.currency || "NGN",
   updatedAt: c.updatedAt || null,
   updatedBy: c.updatedBy ? String(c.updatedBy) : null,

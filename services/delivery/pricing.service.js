@@ -67,7 +67,10 @@ export const priceDelivery = async ({ pickup, dropoff, itemType, itemWeight, veh
     const traffic = route.durationSeconds ? trafficLevelFor(card, { distanceKm, durationMin }) : "normal";
     const engine = computeFare(card, { km: distanceKm, traffic });
     const fare = { ...engine, weightFare: 0, itemSurcharge: 0, breakdown: engine };
-    return { fare, distanceKm, durationMin, routeProvider: route.provider, pricingMethod: "rate_card" };
+    return {
+      fare, distanceKm, durationMin, routeProvider: route.provider, pricingMethod: "rate_card",
+      negotiation: { minRatio: card.negotiationMinRatio ?? 0.7, maxRatio: card.negotiationMaxRatio ?? 2 },
+    };
   }
 
   const fare = calculateFare({

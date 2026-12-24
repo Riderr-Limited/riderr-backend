@@ -165,6 +165,7 @@ const startServer = async () => {
 
     // Store io instance BEFORE server starts so controllers can access it
     app.set("io", io);
+    globalThis.__riderrIo = io; // for services without a request (e.g. payment confirmation)
 
     // Start the server
     // Identity checks can't save NINs or selfies without this key.

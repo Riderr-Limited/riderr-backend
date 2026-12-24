@@ -99,6 +99,8 @@ The first time pricing runs, the server creates this card. The values are initia
   "demandMultiplier": 1,
   "minimumFare": 1500,
   "roundTo": 50,
+  "negotiationMinRatio": 0.7,
+  "negotiationMaxRatio": 2,
   "currency": "NGN",
   "updatedAt": "2026-12-15T10:00:00.000Z",
   "updatedBy": null
@@ -213,6 +215,8 @@ The response is the full breakdown:
 
 ---
 
+`negotiationMinRatio` (0.1 to 1) and `negotiationMaxRatio` (1 to 10) set the price range for negotiated customer bookings. The lowest offer is the higher of `minimumFare` and the recommended fare × `negotiationMinRatio`. The highest offer is the recommended fare × `negotiationMaxRatio`. Change them with `PATCH /rate-cards/:cardId` like any other field. See [NEGOTIATION_API.md](NEGOTIATION_API.md).
+
 ## What the apps get
 
 ### Customer app: `POST /api/deliveries/calculate-fare`
@@ -225,6 +229,8 @@ The response is the full breakdown:
 - Demand Adjustment;
 - Minimum Fare Adjustment;
 - Rounding.
+
+`data.negotiation` gives the recommended fare and the lowest and highest price the customer can offer ([NEGOTIATION_API.md](NEGOTIATION_API.md)).
 
 `POST /api/deliveries/request` re-prices the delivery and stores the breakdown on the delivery (`fare.breakdown`). The existing `expectedFare` check still applies.
 

@@ -88,7 +88,16 @@ export const expireUnpaidDeliveries = async () => {
 const startAutoExpireJob = () => {
 
   // ── Job 1: Auto-cancel unpaid deliveries ──────────────────────────────────
-  cron.schedule('* * * * *', () => expireUnpaidDeliveries());
+  cron.schedule('* * * * *', async () => {
+    await expireUnpaidDeliveries();
+    // Negotiated bookings: nobody chosen in time, or the chosen rider's payment lapsed.
+    try {
+      const { expireNegotiations } = await import('../services/delivery/negotiation.service.js');
+      await expireNegotiations();
+    } catch (e) {
+      console.error('Negotiation expiry failed:', e.message);
+    }
+  });
 
   // ── Job 2: Re-alert admins every minute for unassigned deliveries ─────────
   cron.schedule('* * * * *', async () => {

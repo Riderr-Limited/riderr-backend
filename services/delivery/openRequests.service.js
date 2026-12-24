@@ -14,6 +14,20 @@ import { stackingContext } from "../rider/activeJob.service.js";
 import { workBlock } from "../payments/commission.service.js";
 import { distanceKm } from "../rider/common.js";
 
+/** What a rider sees of a negotiation: the customer's price and their own offer only. */
+const riderNegotiationView = (d, driverId) => {
+  const n = d.negotiation;
+  const mine = (n.offers || []).find((o) => String(o.driverId) === String(driverId));
+  return {
+    customerOffer: n.customerOffer,
+    recommendedFare: n.recommendedFare,
+    minOffer: n.minOffer,
+    maxOffer: n.maxOffer,
+    expiresAt: n.expiresAt,
+    myOffer: mine ? { id: String(mine._id), type: mine.type, amount: mine.amount, status: mine.status === "pending" && new Date(mine.expiresAt) <= new Date() ? "expired" : mine.status, expiresAt: mine.expiresAt } : null,
+  };
+};
+
 export const requestRadiusKm = () => Number(process.env.RIDER_REQUEST_RADIUS_KM || 25);
 
 /** Radius from the query, capped at the configured maximum. */
@@ -24,8 +38,9 @@ export const radiusFromQuery = (value) => {
 };
 
 /** Paid in the app, or an older cash booking. Unpaid bookings never reach riders. */
-export const payableFilter = () => ({ $or: [{ "payment.status": "paid" }, { "payment.method": "cash" }] });
-export const isPayable = (d) => d?.payment?.status === "paid" || d?.payment?.method === "cash";
+// Negotiated bookings are shown while riders make offers (payment comes after the customer picks one).
+export const payableFilter = () => ({ $or: [{ "payment.status": "paid" }, { "payment.method": "cash" }, { "negotiation.enabled": true, "negotiation.status": "open" }] });
+export const isPayable = (d) => d?.payment?.status === "paid" || d?.payment?.method === "cash" || (d?.negotiation?.enabled && d.negotiation.status === "open");
 
 /** The Mongo query for requests open to this rider (location is checked after). */
 export const openRequestsQuery = (driverId) => ({
@@ -56,7 +71,7 @@ export const listOpenRequests = async (driver, { lat, lng, radiusKm, limit = 50,
   const block = acceptBlock(driver, stack);
 
   const rows = await Delivery.find(openRequestsQuery(driver._id))
-    .select("referenceId pickup dropoff itemDetails fare payment estimatedDistanceKm estimatedDurationMin createdAt dispatch customerId recipientName")
+    .select("referenceId pickup dropoff itemDetails fare payment estimatedDistanceKm estimatedDurationMin createdAt dispatch customerId recipientName negotiation +negotiation.offers")
     .populate("customerId", "name rating avatarUrl")
     .sort({ createdAt: -1 })
     .limit(200)
@@ -86,7 +101,13 @@ export const listOpenRequests = async (driver, { lat, lng, radiusKm, limit = 50,
       createdAt: d.createdAt,
       canAccept: !block && !problem,
       cannotAcceptReason: block ? block.code : problem ? problem.code : null,
-      accept: { method: "POST", url: `/api/deliveries/${d._id}/accept` },
+      ...(d.negotiation?.enabled
+        ? {
+            negotiable: true,
+            negotiation: riderNegotiationView(d, driver._id),
+            offer: { method: "POST", url: `/api/deliveries/${d._id}/offers`, body: { action: "accept | counter", amount: "for counter" } },
+          }
+        : { negotiable: false, accept: { method: "POST", url: `/api/deliveries/${d._id}/accept` } }),
     });
   }
   items.sort((a, b) => a.distanceFromYouKm - b.distanceFromYouKm);

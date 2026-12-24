@@ -272,6 +272,8 @@ const KINDS = {
     vehicleTypeOf: () => undefined,
     isPayable: (d) => {
       const method = d.payment?.method;
+      // Negotiated bookings go to riders for offers first; payment comes after the customer picks one.
+      if (d.negotiation?.enabled && d.negotiation.status === "open") return true;
       return !method || method === "cash" || d.payment?.status === "paid";
     },
     notify: async (d, r, io) => {
@@ -287,7 +289,11 @@ const KINDS = {
         fare: d.fare,
         payment: d.payment,
         itemDetails: d.itemDetails,
-        distanceKm: Math.round(r.distanceKm * 10) / 10
+        distanceKm: Math.round(r.distanceKm * 10) / 10,
+        // Negotiated: accept the customer's price or counter (POST /api/deliveries/:id/offers).
+        negotiation: d.negotiation?.enabled
+          ? { customerOffer: d.negotiation.customerOffer, recommendedFare: d.negotiation.recommendedFare, minOffer: d.negotiation.minOffer, maxOffer: d.negotiation.maxOffer, expiresAt: d.negotiation.expiresAt }
+          : null
       });
     }
   },
@@ -574,12 +580,20 @@ export const processDispatchQueue = async (io) => {
       ...paidFilter,
       "dispatch.enabled": true,
       "dispatch.startedAt": null,
-      ...(kind === KINDS.delivery ? { "schedule.hold": { $ne: true } } : {})
+      ...(kind === KINDS.delivery ? { "schedule.hold": { $ne: true }, "negotiation.enabled": { $ne: true } } : {})
     }).limit(50);
     for (const d of waiting) {
       const r = await start(kind, d, io);
       if (r.notifiedCount || r.candidateCount === 0) started++;
     }
+  }
+
+  // 1a. Negotiated deliveries paid for: assign the rider the customer chose.
+  try {
+    const { assignPaidNegotiations } = await import("../delivery/negotiation.service.js");
+    started += await assignPaidNegotiations(io);
+  } catch (e) {
+    console.error("Negotiated assignment failed:", e.message);
   }
 
   // 1b. Scheduled deliveries that are due: to the rider who booked them, or out to riders.

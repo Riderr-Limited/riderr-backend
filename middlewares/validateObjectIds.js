@@ -7,7 +7,7 @@
 // referenceId, check and dataType are plain strings and are not listed.)
 export const OBJECT_ID_PARAMS = [
   "deliveryId", "driverId", "companyId", "userId", "rideId", "paymentId", "errandId", "podId",
-  "ticketId", "notificationId", "partnerId", "recordId", "guarantorId", "messageId", "customerId", "invoiceId", "id",
+  "ticketId", "notificationId", "partnerId", "recordId", "guarantorId", "messageId", "customerId", "invoiceId", "offerId", "id",
 ];
 
 const OBJECT_ID = /^[a-f0-9]{24}$/i;

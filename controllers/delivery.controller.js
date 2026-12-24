@@ -18,6 +18,7 @@ import { getActiveJob, getActiveJobs, activeJobBlock, riderBusyBlock, capacityBl
 import { verifyHandover, handoverErrorResponse, newHandoverCodes, getHandoverCodes } from "../services/delivery/handover.service.js";
 import { scheduleFromBooking, notOnHold, listMarketplace, claimScheduled, unclaimScheduled, listMyScheduled, scheduledSummary, notifyRiderOwner } from "../services/delivery/scheduled.service.js";
 import { priceDelivery, PricingError } from "../services/delivery/pricing.service.js";
+import { limitsFor, readAmount, newNegotiation, NegotiationError, customerNegotiationView } from "../services/delivery/negotiation.service.js";
 import { openRequestsQuery, radiusFromQuery, requestRadiusKm, isPayable } from "../services/delivery/openRequests.service.js";
 
 /** The fare lines the app shows under the total. */
@@ -504,6 +505,11 @@ export const getNearbyDeliveryRequests = async (req, res) => {
         estimatedPickupTimeText: `${pickupTimeMinutes} min`,
         canAccept: true,
         previouslyRejected: false,
+        // Negotiated: the customer's price; accept or counter with POST /api/deliveries/:id/offers.
+        negotiable: !!delivery.negotiation?.enabled,
+        ...(delivery.negotiation?.enabled
+          ? { negotiation: { customerOffer: delivery.negotiation.customerOffer, recommendedFare: delivery.negotiation.recommendedFare, minOffer: delivery.negotiation.minOffer, maxOffer: delivery.negotiation.maxOffer, expiresAt: delivery.negotiation.expiresAt } }
+          : {}),
       };
 
       nearbyDeliveries.push(formattedDelivery);
@@ -639,6 +645,18 @@ export const acceptDelivery = async (req, res) => {
       return res.status(404).json({
         success: false,
         message: "This delivery request no longer exists or has been cancelled",
+      });
+    }
+
+    // Negotiated price: riders send an offer and the customer chooses.
+    if (delivery.negotiation?.enabled) {
+      await session.abortTransaction();
+      await session.endSession();
+      return res.status(409).json({
+        success: false,
+        code: "NEGOTIATED_USE_OFFERS",
+        message: "The customer is taking offers for this delivery. Accept their price or counter with POST /api/deliveries/:id/offers.",
+        negotiation: { customerOffer: delivery.negotiation.customerOffer, minOffer: delivery.negotiation.minOffer, maxOffer: delivery.negotiation.maxOffer },
       });
     }
 
@@ -2433,6 +2451,8 @@ export const calculateDeliveryFare = async (req, res) => {
       message: "Fare calculated successfully",
       data: {
         quoteId,
+        // For "name your price" (POST /request with negotiate: true).
+        negotiation: limitsFor(priced),
         fare: {
           baseFare: fareDetails.baseFare,
           distanceFare: fareDetails.distanceFare,
@@ -2650,6 +2670,25 @@ export const createDeliveryRequest = async (req, res) => {
       });
     }
 
+    // Negotiated price: riders get the customer's price and can accept or counter.
+    let negotiation = null;
+    if (req.body.negotiate === true || req.body.negotiate === "true") {
+      if (schedule) {
+        return res.status(400).json({ success: false, code: "NEGOTIATION_NOT_SCHEDULED", message: "Price negotiation isn't available for scheduled deliveries" });
+      }
+      const limits = limitsFor(priced);
+      let offer = limits.recommendedFare;
+      if (req.body.offerAmount !== undefined && req.body.offerAmount !== null && req.body.offerAmount !== "") {
+        try {
+          offer = readAmount(req.body.offerAmount, limits);
+        } catch (e) {
+          if (e instanceof NegotiationError) return res.status(e.statusCode).json({ success: false, code: e.code, message: e.message, ...e.extra });
+          throw e;
+        }
+      }
+      negotiation = newNegotiation(limits, offer);
+    }
+
     const referenceId = `RID-${Date.now()}-${crypto
       .randomBytes(3)
       .toString("hex")
@@ -2690,11 +2729,13 @@ export const createDeliveryRequest = async (req, res) => {
       fare: {
         baseFare: fareDetails.baseFare,
         distanceFare: fareDetails.distanceFare,
-        totalFare: fareDetails.totalFare,
+        // Negotiated: the customer's offer until a price is agreed.
+        totalFare: negotiation ? negotiation.customerOffer : fareDetails.totalFare,
         currency: "NGN",
         quoteId: quoteId || null,
         ...(fareDetails.breakdown ? { breakdown: fareDetails.breakdown } : {}),
       },
+      ...(negotiation ? { negotiation } : {}),
 
       estimatedDistanceKm: distance,
       estimatedDurationMin: routeMinutes,
@@ -2705,7 +2746,8 @@ export const createDeliveryRequest = async (req, res) => {
       },
 
       // Cancelled automatically if not paid in time (DELIVERY_PAYMENT_WINDOW_MINUTES).
-      paymentExpiresAt: new Date(Date.now() + PAY_WINDOW_MIN * 60 * 1000),
+      // Negotiated: set when the customer chooses a rider.
+      paymentExpiresAt: negotiation ? null : new Date(Date.now() + PAY_WINDOW_MIN * 60 * 1000),
 
       status: "created",
 
@@ -2739,7 +2781,8 @@ export const createDeliveryRequest = async (req, res) => {
     //  AUTO-INITIALIZE PAYMENT FOR CARD / TRANSFER 
     let paymentData = null;
 
-    {
+    // Negotiated: the payment is created for the agreed price once a rider is chosen.
+    if (!negotiation) {
       const paymentMethod = method;
       try {
         const PLATFORM_FEE_PCT = parseFloat(process.env.PLATFORM_FEE_PERCENTAGE) || 10;
@@ -2807,6 +2850,36 @@ export const createDeliveryRequest = async (req, res) => {
       ` ${dispatchResult.candidateCount} rider(s) nearby, ${dispatchResult.notifiedCount} notified` +
         (dispatchResult.deferred ? " (waiting for payment)" : "")
     );
+
+    if (negotiation) {
+      return res.status(201).json({
+        success: true,
+        message: dispatchResult.notifiedCount > 0
+          ? `Your price was sent to ${dispatchResult.notifiedCount} nearby rider${dispatchResult.notifiedCount !== 1 ? "s" : ""}. Offers will appear as riders respond.`
+          : "Request created. We're looking for riders: offers will appear as they respond.",
+        data: {
+          deliveryId: delivery._id,
+          nextAction: "wait_for_offers",
+          requiresPayment: false,
+          offers: { method: "GET", url: `/api/deliveries/${delivery._id}/offers` },
+          negotiation: await customerNegotiationView(delivery),
+          delivery: {
+            _id: delivery._id,
+            referenceId: delivery.referenceId,
+            status: delivery.status,
+            pickup: delivery.pickup,
+            dropoff: delivery.dropoff,
+            recipientName: delivery.recipientName,
+            fare: delivery.fare,
+            estimatedDistanceKm: delivery.estimatedDistanceKm,
+            estimatedDurationMin: delivery.estimatedDurationMin,
+            payment: delivery.payment,
+            createdAt: delivery.createdAt,
+          },
+          ridersNotified: dispatchResult.notifiedCount,
+        },
+      });
+    }
 
     //  NO DRIVERS FOUND  notify admin instead of showing company list
     if (dispatchResult.candidateCount === 0 && !dispatchResult.deferred && !paymentData) {
