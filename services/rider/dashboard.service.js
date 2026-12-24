@@ -33,8 +33,6 @@ const block = async (driver, name, from, to) => {
     jobs: e.jobs.total,
     deliveries: e.jobs.deliveries,
     rides: e.jobs.rides,
-    fares: e.fares,
-    commission: e.commission,
     jobEarnings: e.netEarnings,
     bonuses: bonuses.total,
     totalEarnings: round(total),

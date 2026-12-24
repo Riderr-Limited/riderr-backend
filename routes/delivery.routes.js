@@ -28,6 +28,7 @@ import {
   deleteDelivery,
   assignCompanyToDelivery,
 } from '../controllers/delivery.controller.js';
+import { postOffer, deleteMyOffer, listOffers, patchNegotiation, postSelectOffer } from '../controllers/negotiation.controller.js';
 import { updateDriverLocation } from '../controllers/driver.controller.js';
 import { protect, authorize } from '../middlewares/auth.middleware.js';
 import { validateObjectIds } from "../middlewares/validateObjectIds.js";
@@ -205,6 +206,13 @@ router.get('/company/deliveries', protect, authorize('company_admin'), getCompan
  *         description: Delivery accepted
  */
 router.post('/:deliveryId/accept', protect, authorize('driver'), acceptDelivery);
+
+// Negotiated price (customer app): riders offer, the customer chooses. RIDERR_APP_API.md.
+router.post('/:deliveryId/offers', protect, authorize('driver'), postOffer);
+router.delete('/:deliveryId/offers/mine', protect, authorize('driver'), deleteMyOffer);
+router.get('/:deliveryId/offers', protect, authorize('customer'), listOffers);
+router.patch('/:deliveryId/negotiation', protect, authorize('customer'), patchNegotiation);
+router.post('/:deliveryId/offers/:offerId/select', protect, authorize('customer'), postSelectOffer);
 
 /**
  * @swagger

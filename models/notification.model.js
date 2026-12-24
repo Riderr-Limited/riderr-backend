@@ -60,6 +60,14 @@ const NotificationSchema = new mongoose.Schema(
         "delivery_failed",
         "delivery_rejected",
         "scheduled_delivery",
+        "delivery_auto_cancelled",
+        "driver_assigned",
+
+        // Negotiated prices (services/delivery/negotiation.service.js)
+        "rider_offer",
+        "offer_selected",
+        "offer_declined",
+        "offer_cancelled",
         
         // Payment related
         "payment_success",

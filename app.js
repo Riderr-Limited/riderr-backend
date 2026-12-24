@@ -15,6 +15,7 @@ import pricingAdminRoutes from "./routes/pricingAdmin.routes.js";
 import merchantPortalRoutes from "./routes/merchantPortal.routes.js";
 import whatsappRoutes from "./routes/whatsapp.routes.js";
 import inviteRoutes from "./routes/invite.routes.js";
+import { riderPriceView } from "./services/rider/riderMoney.js";
 
 const app = express();
 
@@ -104,6 +105,9 @@ app.use((req, res, next) => {
   if (req.body === undefined) req.body = {};
   next();
 });
+// Riders only see what they receive, never the customer's full price or
+// Riderr's charges (services/rider/riderMoney.js).
+app.use(riderPriceView);
 
 /**
  * Data Sanitization

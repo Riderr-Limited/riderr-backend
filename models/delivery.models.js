@@ -243,6 +243,37 @@ const deliverySchema = new mongoose.Schema({
 
   // Pickup and drop-off codes (services/delivery/handover.service.js). Codes
   // are hidden unless selected; the customer reads them via /codes.
+  // Negotiated price (services/delivery/negotiation.service.js; customer app only).
+  negotiation: {
+    enabled: { type: Boolean, default: false },
+    // open: riders are making offers. awaiting_payment: a rider was chosen and
+    // the customer is paying. agreed: paid and assigned. expired: nobody chosen
+    // or not paid in time.
+    status: { type: String, enum: ["open", "awaiting_payment", "agreed", "expired"], default: undefined },
+    recommendedFare: Number,
+    customerOffer: Number,
+    minOffer: Number,
+    maxOffer: Number,
+    agreedFare: Number,
+    expiresAt: Date,
+    selectedOfferId: mongoose.Schema.Types.ObjectId,
+    selectedDriverId: { type: mongoose.Schema.Types.ObjectId, ref: "Driver" },
+    selectedAt: Date,
+    // Hidden unless selected ("+negotiation.offers"): riders must never see each other's prices.
+    offers: {
+      select: false,
+      type: [{
+        driverId: { type: mongoose.Schema.Types.ObjectId, ref: "Driver" },
+        driverUserId: { type: mongoose.Schema.Types.ObjectId, ref: "User" },
+        type: { type: String, enum: ["accept", "counter"] },
+        amount: Number,
+        status: { type: String, enum: ["pending", "selected", "declined", "withdrawn"], default: "pending" },
+        createdAt: Date,
+        expiresAt: Date,
+      }],
+    },
+  },
+
   handover: {
     // false for Merchant API deliveries: no pickup code, only the drop-off one.
     pickupCodeRequired: { type: Boolean, default: true },

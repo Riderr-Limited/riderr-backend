@@ -41,6 +41,10 @@ const PricingRateCardSchema = new mongoose.Schema(
     demandMultiplier: { type: Number, default: 1, min: 0.5, max: 5 },
     minimumFare: { type: Number, required: true, min: 0 },
     roundTo: { type: Number, default: 50, min: 1 },
+    // Negotiated customer deliveries: offers between max(minimumFare, recommended x
+    // negotiationMinRatio) and recommended x negotiationMaxRatio.
+    negotiationMinRatio: { type: Number, default: 0.7, min: 0.1, max: 1 },
+    negotiationMaxRatio: { type: Number, default: 2, min: 1, max: 10 },
     currency: { type: String, default: "NGN" },
     updatedBy: { type: mongoose.Schema.Types.ObjectId, ref: "User", default: null },
   },

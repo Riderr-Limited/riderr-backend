@@ -165,6 +165,16 @@ export async function markPaymentPaid(paymentOrId, { source = "unknown", gateway
     );
   }
 
+  // Negotiated delivery: assign the rider the customer chose (the dispatch job retries if this fails).
+  if (delivery?.negotiation?.status === "awaiting_payment") {
+    try {
+      const { assignAfterPayment } = await import("../delivery/negotiation.service.js");
+      await assignAfterPayment(delivery._id, globalThis.__riderrIo);
+    } catch (e) {
+      console.error("Negotiated assignment after payment failed:", e.message);
+    }
+  }
+
   // Paid after the booking was cancelled: the customer is owed the money back.
   const cancelled = await cancelledJob(payment);
   if (cancelled) {
