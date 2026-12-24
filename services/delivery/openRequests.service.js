@@ -38,9 +38,18 @@ export const radiusFromQuery = (value) => {
 };
 
 /** Paid in the app, or an older cash booking. Unpaid bookings never reach riders. */
-// Negotiated bookings are shown while riders make offers (payment comes after the customer picks one).
-export const payableFilter = () => ({ $or: [{ "payment.status": "paid" }, { "payment.method": "cash" }, { "negotiation.enabled": true, "negotiation.status": "open" }] });
-export const isPayable = (d) => d?.payment?.status === "paid" || d?.payment?.method === "cash" || (d?.negotiation?.enabled && d.negotiation.status === "open");
+// Negotiated bookings are shown while riders make offers (payment comes after the customer picks one),
+// and only until the customer's window ends: the expiry job may not have run yet, or may be running on a
+// server with older code, and an expired request can no longer take offers (NEGOTIATION_CLOSED).
+export const payableFilter = () => ({
+  $or: [
+    { "payment.status": "paid" },
+    { "payment.method": "cash" },
+    { "negotiation.enabled": true, "negotiation.status": "open", "negotiation.expiresAt": { $gt: new Date() } },
+  ],
+});
+export const negotiationOpen = (d) => !!(d?.negotiation?.enabled && d.negotiation.status === "open" && new Date(d.negotiation.expiresAt) > new Date());
+export const isPayable = (d) => d?.payment?.status === "paid" || d?.payment?.method === "cash" || negotiationOpen(d);
 
 /** The Mongo query for requests open to this rider (location is checked after). */
 export const openRequestsQuery = (driverId) => ({

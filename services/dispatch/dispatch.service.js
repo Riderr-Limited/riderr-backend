@@ -274,7 +274,7 @@ const KINDS = {
     isPayable: (d) => {
       const method = d.payment?.method;
       // Negotiated bookings go to riders for offers first; payment comes after the customer picks one.
-      if (d.negotiation?.enabled && d.negotiation.status === "open") return true;
+      if (d.negotiation?.enabled && d.negotiation.status === "open") return new Date(d.negotiation.expiresAt) > new Date();
       return !method || method === "cash" || d.payment?.status === "paid";
     },
     notify: async (d, r, io) => {
@@ -393,6 +393,8 @@ const nextWave = async (kind, id, io) => {
     { new: true }
   );
   if (!doc) return null;
+  // e.g. a negotiated request whose window has ended: no more riders.
+  if (!kind.isPayable(doc)) return null;
 
   const ranked = await rankFor(kind, doc, [...(doc.dispatch.notifiedDriverIds || []), ...rejectedIds(doc)]);
   const waveIndex = doc.dispatch.wave; // 0-based index of the wave about to go out

@@ -243,6 +243,10 @@ r = await call("POST", "/deliveries/request", { token: ct2, body: booking({ nego
 const d2 = r.json?.data?.deliveryId;
 check(r.status === 201 && r.json.data.negotiation.customerOffer === rec, "without offerAmount the customer offers the recommended fare", r.json?.data?.negotiation);
 await Delivery.updateOne({ _id: d2 }, { $set: { "negotiation.expiresAt": new Date(Date.now() - 1000) } });
+// Before the expiry job runs (or while an older server holds the job lease), riders no longer see it.
+r = await call("GET", `/deliveries/driver/nearby?lat=${KABUGA.lat}&lng=${KABUGA.lng}`, { token: A.token });
+const stale = (r.json?.data?.deliveries || r.json?.data || []).find?.((x) => String(x._id) === String(d2));
+check(r.status === 200 && !stale, "an expired request leaves riders' lists even before the expiry job runs", stale);
 let ex = await expireNegotiations();
 d = await Delivery.findById(d2).lean();
 check(ex.cancelled === 1 && d.status === "cancelled" && d.negotiation.status === "expired", "request cancelled when nobody is chosen in time", ex);
