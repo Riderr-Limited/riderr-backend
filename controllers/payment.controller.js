@@ -3291,7 +3291,7 @@ export const getDriverPayments = async (req, res) => {
       {
         $group: {
           _id: null,
-          totalEarnings: { $sum: "$amount" },
+          totalEarnings: { $sum: { $ifNull: ["$companyAmount", "$amount"] } }, // the rider's share
           totalTransactions: { $sum: 1 },
           cashPayments: {
             $sum: {
@@ -3310,7 +3310,7 @@ export const getDriverPayments = async (req, res) => {
           },
           onlineAmount: {
             $sum: {
-              $cond: [{ $ne: ["$paymentMethod", "cash"] }, "$amount", 0],
+              $cond: [{ $ne: ["$paymentMethod", "cash"] }, { $ifNull: ["$companyAmount", "$amount"] }, 0],
             },
           },
           pendingSettlements: {
@@ -3406,7 +3406,8 @@ export const getDriverPayments = async (req, res) => {
               logo: payment.companyId.logo,
             }
           : null,
-        amount: payment.amount,
+        // Riders see what they receive (cash: the amount they collected).
+        amount: isCash ? payment.amount : payment.companyAmount ?? payment.amount,
         status: payment.status,
         paymentMethod: payment.paymentMethod,
         isCash: isCash,
@@ -3591,9 +3592,9 @@ export const getDriverPaymentDetails = async (req, res) => {
 
     // Calculate driver's share (for commission-based systems)
     // In your case, driver might get the full cash amount or a percentage
-    const driverShare = payment.amount; // Adjust this based on your commission structure
-    const platformFee = isCash ? 0 : payment.platformFee || 0; // For cash, driver might get full amount
-    const companyShare = isCash ? 0 : payment.companyAmount || 0;
+    // Riders only see what they receive (services/rider/riderMoney.js). Cash:
+    // the rider collected the full amount.
+    const driverShare = isCash ? payment.amount : payment.companyAmount ?? payment.amount;
 
     // Build timeline
     const timeline = [];
@@ -3613,7 +3614,7 @@ export const getDriverPaymentDetails = async (req, res) => {
         time: payment.paidAt,
         description: isCash ? "Cash payment collected" : "Payment received",
         icon: isCash ? "" : "",
-        details: `${payment.amount.toLocaleString()} ${isCash ? "cash collected" : "received via " + payment.paymentMethod}`,
+        details: `${driverShare.toLocaleString()} ${isCash ? "cash collected" : "for you, paid via " + payment.paymentMethod}`,
       });
 
     // Add delivery events if delivery exists
@@ -3673,9 +3674,13 @@ export const getDriverPaymentDetails = async (req, res) => {
     })
       .sort({ paidAt: -1 })
       .limit(3)
-      .select("amount paymentMethod paidAt deliveryId")
+      .select("amount companyAmount paymentMethod paidAt deliveryId")
       .populate("deliveryId", "referenceId")
       .lean();
+    for (const p of relatedPayments) {
+      if (p.paymentMethod !== "cash" && p.companyAmount != null) p.amount = p.companyAmount;
+      delete p.companyAmount;
+    }
 
     const response = {
       success: true,
@@ -3684,10 +3689,8 @@ export const getDriverPaymentDetails = async (req, res) => {
         payment: {
           _id: payment._id,
           reference: payment.paystackReference || `CASH-${payment._id}`,
-          amount: payment.amount,
+          amount: driverShare,
           driverShare,
-          platformFee,
-          companyShare,
           status: payment.status,
           paymentMethod: payment.paymentMethod,
           isCash,

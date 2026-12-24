@@ -131,8 +131,7 @@ export const getRiderEarnings = async (driver, range = {}) => {
     currency: "NGN",
     paidTo: paysCompany ? "company" : "rider",
     jobs: { total: t.jobs || 0, deliveries: t.deliveries || 0, rides: t.rides || 0 },
-    fares: n("fares"),
-    commission: n("commission"),
+    // Only what the rider receives (Riderr's commission is never shown).
     netEarnings: n("riderShare"),
     inApp: {
       jobs: t.appJobs || 0,
@@ -159,8 +158,6 @@ export const getRiderEarnings = async (driver, range = {}) => {
     daily: agg.daily.map((d) => ({
       date: d._id,
       jobs: d.jobs,
-      fares: round(d.fares),
-      commission: round(d.commission),
       earnings: round(d.earnings),
       cash: round(d.cash),
       inApp: round(d.inApp),
@@ -219,9 +216,9 @@ export const getRiderEarningsHistory = async (driver, { page = 1, limit = 20, ty
         to: job?.dropoff?.address || null,
         date: p.paidAt || p.createdAt,
         method: cash ? "cash" : "app",
-        fare: p.amount,
-        commission: p.platformFee || 0,
         earnings: p.companyAmount || 0,
+        // Cash: the rider collected the full amount and owes the commission.
+        ...(cash ? { collectedInCash: p.amount, commissionOwed: p.platformFee || 0 } : {}),
         payout: cash
           ? {
               status: "cash_collected",

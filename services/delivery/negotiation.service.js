@@ -28,6 +28,7 @@ import Payment from "../../models/payments.models.js";
 import { sendNotification } from "../../utils/notification.js";
 import { isOfferedTo, driverCoords, distanceKm } from "../dispatch/dispatch.service.js";
 import { stackingContext } from "../rider/activeJob.service.js";
+import { riderShare, customerPriceFor } from "../rider/riderMoney.js";
 import { acceptBlock } from "./openRequests.service.js";
 
 export const offerMinutes = () => Number(process.env.NEGOTIATION_OFFER_MINUTES || 5);
@@ -231,10 +232,16 @@ export const makeOffer = async (user, deliveryId, body = {}, io) => {
   const block = acceptBlock(driver, stack) || stack.check("delivery", d.pickup);
   if (block) throw new NegotiationError(409, block.code, block.message || `You can't take this job: ${block.reason}`);
 
-  const limits = { minOffer: d.negotiation.minOffer, maxOffer: d.negotiation.maxOffer, recommendedFare: d.negotiation.recommendedFare };
-  const amount = action === "accept" ? d.negotiation.customerOffer : readAmount(body.amount, limits, "amount");
-  if (action === "counter" && amount === d.negotiation.customerOffer) {
-    throw new NegotiationError(400, "VALIDATION_FAILED", "That's the customer's price: use action \"accept\" instead");
+  // Riders work in what they receive (services/rider/riderMoney.js): a counter
+  // is the rider's share, and the customer is shown the matching price.
+  let amount = d.negotiation.customerOffer;
+  if (action === "counter") {
+    const n = d.negotiation;
+    const share = readAmount(body.amount, { minOffer: riderShare(n.minOffer), maxOffer: riderShare(n.maxOffer), recommendedFare: riderShare(n.recommendedFare) }, "amount");
+    if (share === riderShare(n.customerOffer)) {
+      throw new NegotiationError(400, "VALIDATION_FAILED", "That's the customer's price: use action \"accept\" instead");
+    }
+    amount = Math.min(n.maxOffer, Math.max(n.minOffer, customerPriceFor(share)));
   }
   const now = new Date();
   const offer = {
@@ -290,7 +297,7 @@ export const changeCustomerOffer = async (customer, deliveryId, body = {}, io) =
   if (!updated) throw new NegotiationError(409, "NEGOTIATION_CLOSED", "You've already chosen a rider");
   for (const id of updated.dispatch?.notifiedDriverIds || []) {
     const dr = await Driver.findById(id).select("userId").lean();
-    emit(io, dr?.userId, "delivery:price_updated", { deliveryId: String(d._id), customerOffer: amount });
+    emit(io, dr?.userId, "delivery:price_updated", { deliveryId: String(d._id), customerOffer: riderShare(amount), youReceive: riderShare(amount) });
   }
   return customerNegotiationView(updated);
 };
@@ -368,8 +375,8 @@ export const selectOffer = async (customer, deliveryId, offerId, io) => {
 
   // Tell the chosen rider, and the others.
   const riderName = driver.userId?.name || "your rider";
-  await safeNotify({ userId: offer.driverUserId, type: "delivery", subType: "offer_selected", title: "Your offer was chosen", message: `The customer chose you for ${naira(amount)}. Wait for their payment: we'll tell you when to go.`, data: { type: "offer_selected", deliveryId: d._id, amount } });
-  emit(io, offer.driverUserId, "delivery:offer_selected", { deliveryId: String(d._id), amount, paymentDueBy: payBy });
+  await safeNotify({ userId: offer.driverUserId, type: "delivery", subType: "offer_selected", title: "Your offer was chosen", message: `The customer chose you. You'll receive ${naira(riderShare(amount))}. Wait for their payment: we'll tell you when to go.`, data: { type: "offer_selected", deliveryId: d._id, youReceive: riderShare(amount) } });
+  emit(io, offer.driverUserId, "delivery:offer_selected", { deliveryId: String(d._id), amount: riderShare(amount), youReceive: riderShare(amount), paymentDueBy: payBy });
   for (const o of d.negotiation.offers) {
     if (String(o._id) === String(offer._id) || o.status !== "pending") continue;
     emit(io, o.driverUserId, "delivery:offer_declined", { deliveryId: String(d._id) });
@@ -462,8 +469,8 @@ export const assignAfterPayment = async (deliveryId, io) => {
   );
 
   const amount = assigned.fare.totalFare;
-  await safeNotify({ userId: driver.userId?._id, type: "delivery", subType: "delivery_accepted", title: "Payment received: go to pickup", message: `The customer paid ${naira(amount)} for delivery ${assigned.referenceId}. Head to the pickup location.`, data: { type: "delivery_accepted", deliveryId: assigned._id, amount } });
-  emit(io, driver.userId?._id, "delivery:assigned", { deliveryId: String(assigned._id), amount });
+  await safeNotify({ userId: driver.userId?._id, type: "delivery", subType: "delivery_accepted", title: "Payment received: go to pickup", message: `The customer has paid for delivery ${assigned.referenceId}. You'll receive ${naira(riderShare(amount))}. Head to the pickup location.`, data: { type: "delivery_accepted", deliveryId: assigned._id, youReceive: riderShare(amount) } });
+  emit(io, driver.userId?._id, "delivery:assigned", { deliveryId: String(assigned._id), amount: riderShare(amount), youReceive: riderShare(amount) });
   await safeNotify({ userId: assigned.customerId, type: "delivery", subType: "driver_assigned", title: "Rider on the way", message: `${driverDetails.name} is heading to the pickup. Agreed price: ${naira(amount)}.`, data: { type: "driver_assigned", deliveryId: assigned._id, driverId: driver._id } });
   emit(io, assigned.customerId, "delivery:assigned", { deliveryId: String(assigned._id), driver: driverDetails });
   return assigned;

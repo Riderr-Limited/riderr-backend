@@ -5,6 +5,7 @@ import { saveDocuments, listDocuments, verifyDocument, DOC_TYPES } from "../serv
 import { refreshAfterDocuments } from "../services/kyc/kyc.service.js";
 import { periodRange, getRiderEarnings, getRiderEarningsHistory } from "../services/payments/earnings.service.js";
 import { workBlock } from "../services/payments/commission.service.js";
+import { platformFeePercent } from "../services/payments/payout.service.js";
 import User from "../models/user.models.js";
 import Delivery from "../models/delivery.models.js";
 import Payment from "../models/payments.models.js";
@@ -133,9 +134,13 @@ export const getDriverProfile = async (req, res) => {
           $group: {
             _id: null,
             totalDeliveries: { $sum: 1 },
+            // The rider's share (fare minus Riderr's commission) plus tips.
             totalEarnings: {
               $sum: {
-                $add: ["$fare.totalFare", { $ifNull: ["$tip.amount", 0] }],
+                $add: [
+                  { $subtract: [{ $ifNull: ["$fare.totalFare", 0] }, { $round: [{ $divide: [{ $multiply: [{ $ifNull: ["$fare.totalFare", 0] }, platformFeePercent("delivery")] }, 100] }, 0] }] },
+                  { $ifNull: ["$tip.amount", 0] },
+                ],
               },
             },
             averageRating: { $avg: "$rating" },
@@ -780,7 +785,7 @@ export const getDriverStats = async (req, res) => {
     }
 
     // Earnings: real payments, deliveries and rides, net of commission.
-    const stat = (e) => ({ earnings: e.netEarnings, deliveries: e.jobs.total, jobs: e.jobs, fares: e.fares, commission: e.commission });
+    const stat = (e) => ({ earnings: e.netEarnings, deliveries: e.jobs.total, jobs: e.jobs });
     const [today, week, month, all, ratingDistribution, ratingAvg] = await Promise.all([
       getRiderEarnings(driver, periodRange({ period: "today" })),
       getRiderEarnings(driver, periodRange({ period: "week" })),

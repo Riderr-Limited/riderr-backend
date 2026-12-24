@@ -15,6 +15,7 @@
 //   5. Once paid, a new scheduled delivery is announced (push + socket) to
 //      riders near the pickup (announceNewScheduled, run by the dispatch job),
 //      and the app shows a badge with how many are open (scheduledSummary).
+import { riderShare, riderView } from "../rider/riderMoney.js";
 import mongoose from "mongoose";
 import Delivery from "../../models/delivery.models.js";
 import Driver from "../../models/riders.models.js";
@@ -374,10 +375,10 @@ export const announceNewScheduled = async ({ io, now = new Date() } = {}) => {
       .slice(0, cfg.announceMaxRiders);
 
     const at = lagosWhen(d.schedule.scheduledFor);
-    const fare = d.fare?.totalFare ? ` · ₦${Number(d.fare.totalFare).toLocaleString()}` : "";
+    const fare = d.fare?.totalFare ? ` · you receive ₦${Number(riderShare(d.fare.totalFare)).toLocaleString()}` : "";
     await Promise.all(near.map(({ r, km }) => {
       const away = Math.round(km * 10) / 10;
-      io?.to(`user_${r.userId}`).emit("delivery:scheduled_available", { ...marketplaceView(d), distanceFromYouKm: away });
+      io?.to(`user_${r.userId}`).emit("delivery:scheduled_available", riderView({ ...marketplaceView(d), distanceFromYouKm: away }));
       return sendNotification({
         userId: r.userId,
         type: "delivery",

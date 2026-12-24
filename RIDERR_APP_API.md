@@ -46,6 +46,8 @@ Part 4: [Server settings](#part-4-server-settings)
 
 > **The complete rider reference is [DRIVER_API.md](DRIVER_API.md):** sign-up to payout, including documents, profile, errands, chat and calls. This part is kept for the full example responses it links to.
 
+> **Riders see only what they receive.** Every fare, offer and payment amount sent to the rider app is the rider's share (the customer's price minus Riderr's 10% commission). There is no fare breakdown, and Riderr's fee is never included. Details: [RIDER_EARNINGS_VIEW.md](RIDER_EARNINGS_VIEW.md).
+
 ## 1. Sign up and log in
 
 ### `POST /auth/signup-individual-driver` (no login)

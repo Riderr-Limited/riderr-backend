@@ -286,11 +286,12 @@ export const NotificationTemplates = {
   }),
 
   //  Driver 
-  NEW_DELIVERY_REQUEST: (deliveryId, distance, fare) => ({
+  // youReceive: the rider's share (services/rider/riderMoney.js riderShare).
+  NEW_DELIVERY_REQUEST: (deliveryId, distance, youReceive) => ({
     type: "delivery", subType: "delivery_request",
     title: " New Delivery Request",
-    message: `New delivery ${distance.toFixed(1)}km away. Fare: ${fare.toLocaleString()}`,
-    data: { deliveryId, distance, fare },
+    message: `New delivery ${distance.toFixed(1)}km away. You receive: ₦${Number(youReceive || 0).toLocaleString()}`,
+    data: { deliveryId, distance, youReceive },
     actionUrl: `/driver/deliveries/${deliveryId}`, actionLabel: "View Request",
     priority: "high",
   }),

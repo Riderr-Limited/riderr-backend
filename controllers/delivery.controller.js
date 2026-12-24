@@ -10,6 +10,7 @@ import { smartReverseGeocode } from "../utils/geocoding.js";
 import Payment from '../models/payments.models.js'
 import { startDispatch, dispatchConfig, visibleToDriverFilter, isOfferedTo, onDriverRejected, redispatchDelivery } from "../services/dispatch/dispatch.service.js";
 import { splitAmount } from "../services/payments/payout.service.js";
+import { riderShare, riderView } from "../services/rider/riderMoney.js";
 import { recordCashCommission, recordCashDelivery } from "../services/payments/commission.service.js";
 import { workBlock } from "../services/payments/commission.service.js";
 import { findCompanyAdminUser } from "../utils/companyUser.js";
@@ -4244,7 +4245,7 @@ export const assignCompanyToDelivery = async (req, res) => {
       if (!driver.userId) continue;
       await sendNotification({
         userId: driver.userId._id,
-        ...NotificationTemplates.NEW_DELIVERY_REQUEST(delivery._id, 0, delivery.fare.totalFare),
+        ...NotificationTemplates.NEW_DELIVERY_REQUEST(delivery._id, 0, riderShare(delivery.fare.totalFare)),
       });
     }
 
@@ -4253,14 +4254,14 @@ export const assignCompanyToDelivery = async (req, res) => {
     if (io) {
       for (const driver of driversNearPickup) {
         if (driver.userId) {
-          io.to(`user_${driver.userId._id}`).emit("delivery:new_request", {
+          io.to(`user_${driver.userId._id}`).emit("delivery:new_request", riderView({
             deliveryId: delivery._id,
             referenceId: delivery.referenceId,
             pickup: delivery.pickup,
             dropoff: delivery.dropoff,
             fare: delivery.fare,
             payment: delivery.payment,
-          });
+          }));
         }
       }
     }

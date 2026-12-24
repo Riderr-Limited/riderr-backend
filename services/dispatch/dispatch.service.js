@@ -13,6 +13,7 @@
 //        + reliability: completed vs. cancelled/failed jobs (20%).
 // Ratings and reliability are calculated from real Delivery and Ride records,
 // not the Driver.rating / Driver.stats counters (those were never kept up to date).
+import { riderShare, riderView } from "../rider/riderMoney.js";
 import mongoose from "mongoose";
 import Delivery from "../../models/delivery.models.js";
 import Ride from "../../models/ride.model.js";
@@ -279,9 +280,9 @@ const KINDS = {
     notify: async (d, r, io) => {
       await safeNotify({
         userId: r.driver.userId._id,
-        ...NotificationTemplates.NEW_DELIVERY_REQUEST(d._id, r.distanceKm, d.fare?.totalFare || 0)
+        ...NotificationTemplates.NEW_DELIVERY_REQUEST(d._id, r.distanceKm, riderShare(d.fare?.totalFare || 0))
       });
-      io?.to(`user_${r.driver.userId._id}`).emit("delivery:new_request", {
+      io?.to(`user_${r.driver.userId._id}`).emit("delivery:new_request", riderView({
         deliveryId: d._id,
         referenceId: d.referenceId,
         pickup: d.pickup,
@@ -294,7 +295,7 @@ const KINDS = {
         negotiation: d.negotiation?.enabled
           ? { customerOffer: d.negotiation.customerOffer, recommendedFare: d.negotiation.recommendedFare, minOffer: d.negotiation.minOffer, maxOffer: d.negotiation.maxOffer, expiresAt: d.negotiation.expiresAt }
           : null
-      });
+      }));
     }
   },
   ride: {
@@ -311,9 +312,9 @@ const KINDS = {
       await safeNotify({
         userId: r.driver.userId._id,
         ...NotificationTemplates.NEW_RIDE_REQUEST(ride._id, ride.pickup?.address),
-        data: { rideId: ride._id, distanceKm: Math.round(r.distanceKm * 10) / 10, fare: ride.estimatedFare }
+        data: { rideId: ride._id, distanceKm: Math.round(r.distanceKm * 10) / 10, youReceive: riderShare(ride.estimatedFare, "ride") }
       });
-      io?.to(`user_${r.driver.userId._id}`).emit("ride:new_request", {
+      io?.to(`user_${r.driver.userId._id}`).emit("ride:new_request", riderView({
         rideId: ride._id,
         referenceId: ride.referenceId,
         pickup: ride.pickup,
@@ -323,7 +324,7 @@ const KINDS = {
         estimatedDistance: ride.estimatedDistance,
         payment: ride.payment,
         distanceKm: Math.round(r.distanceKm * 10) / 10
-      });
+      }));
     }
   }
 };

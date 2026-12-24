@@ -220,19 +220,22 @@ The customer also gets push notifications: "New rider offer", "Rider on the way"
 
 # Rider app
 
+**Every amount a rider sees or sends is what the rider receives**: the customer's price minus Riderr's commission (10%). Riders never see the customer's price or Riderr's charges. In the examples below, the customer offered ₦1,500, so the rider sees ₦1,350. See also [RIDER_EARNINGS_VIEW.md](RIDER_EARNINGS_VIEW.md).
+
 ## How a negotiable request looks
 
 Requests reach riders the same way as before (the `delivery:new_request` socket event, and `GET /deliveries/driver/nearby`). A negotiable request has these extra fields:
 
 ```json
 {
+  "fare": { "totalFare": 1350, "youReceive": 1350, "currency": "NGN" },
   "negotiable": true,
   "negotiation": {
     "status": "open",
-    "customerOffer": 1500,
-    "recommendedFare": 1700,
-    "minOffer": 1500,
-    "maxOffer": 3400,
+    "customerOffer": 1350,
+    "recommendedFare": 1530,
+    "minOffer": 1350,
+    "maxOffer": 3060,
     "expiresAt": "2026-12-24T10:30:00.000Z",
     "myOffer": null
   },
@@ -240,7 +243,13 @@ Requests reach riders the same way as before (the `delivery:new_request` socket 
 }
 ```
 
-For a negotiable request, show "Accept ₦1,500" and "Counteroffer" buttons instead of the normal "Accept" button. `myOffer` holds the rider's own offer once they've made one. Riders never see what other riders offered.
+| Field | Meaning for the rider |
+|---|---|
+| `customerOffer` | What the rider receives at the customer's price |
+| `recommendedFare` | What the rider would receive at the recommended price |
+| `minOffer`, `maxOffer` | The lowest and highest amount the rider can ask to receive |
+
+For a negotiable request, show "Accept: you receive ₦1,350" and "Counteroffer" buttons instead of the normal "Accept" button. `myOffer` holds the rider's own offer once they've made one. Riders never see what other riders offered.
 
 `POST /deliveries/:deliveryId/accept` on a negotiable request returns `409 NEGOTIATED_USE_OFFERS`.
 
@@ -252,11 +261,13 @@ Accept the customer's price:
 { "action": "accept" }
 ```
 
-Counteroffer:
+Counteroffer. `amount` is **what the rider wants to receive**:
 
 ```json
-{ "action": "counter", "amount": 1800 }
+{ "action": "counter", "amount": 1620 }
 ```
+
+The customer is shown the matching price including Riderr's commission (₦1,800 here). If the customer chooses this offer, the rider is paid exactly ₦1,620.
 
 **201**:
 
@@ -264,15 +275,15 @@ Counteroffer:
 {
   "success": true,
   "data": {
-    "offer": { "id": "6661...", "type": "counter", "amount": 1800, "status": "pending", "expiresAt": "...", "createdAt": "..." },
-    "negotiation": { "status": "open", "customerOffer": 1500, "...": "...", "myOffer": { "...": "..." } }
+    "offer": { "id": "6661...", "type": "counter", "amount": 1620, "status": "pending", "expiresAt": "...", "createdAt": "..." },
+    "negotiation": { "status": "open", "customerOffer": 1350, "...": "...", "myOffer": { "...": "..." } }
   }
 }
 ```
 
 - A rider has at most one offer on each request. Sending another offer replaces the first, for example to lower a counteroffer.
 - An offer is valid for 5 minutes. After that, the rider can send it again.
-- A counter must be within `minOffer` and `maxOffer`, and must differ from the customer's price (to offer the same price, use `accept`).
+- A counter must be within `minOffer` and `maxOffer`, and must differ from `customerOffer` (to offer that amount, use `accept`). Out-of-range errors give the limits as rider amounts too.
 - The same checks as accepting a job apply: the rider must be online, approved and have a bank account, must not owe commission, and must be within their capacity limit.
 
 ## Withdraw an offer: `DELETE /deliveries/:deliveryId/offers/mine`
@@ -281,15 +292,17 @@ Counteroffer:
 
 ## Rider socket events (room `user_<riderUserId>`)
 
+All amounts are what the rider receives.
+
 | Event | Data | What the app should do |
 |---|---|---|
-| `delivery:new_request` | Request with `negotiation` | Show the request with the customer's price |
-| `delivery:price_updated` | `{ deliveryId, customerOffer }` | The customer changed their price |
-| `delivery:offer_selected` | `{ deliveryId, amount, paymentDueBy }` | "You were chosen: waiting for the customer to pay." Don't go to the pickup yet |
+| `delivery:new_request` | Request with `fare` and `negotiation` | Show the request and what the rider would receive |
+| `delivery:price_updated` | `{ deliveryId, customerOffer, youReceive }` | The customer changed their price |
+| `delivery:offer_selected` | `{ deliveryId, amount, youReceive, paymentDueBy }` | "You were chosen: waiting for the customer to pay." Don't go to the pickup yet |
 | `delivery:offer_declined` | `{ deliveryId }` | The customer chose another rider. Remove the request |
-| `delivery:assigned` | `{ deliveryId, amount }` | Paid: go to the pickup. It now appears in `GET /deliveries/driver/active` |
+| `delivery:assigned` | `{ deliveryId, amount, youReceive }` | Paid: go to the pickup. It now appears in `GET /deliveries/driver/active` |
 
-Push notifications are also sent: "Your offer was chosen", "Offer not chosen", "Payment received: go to pickup" and "Booking cancelled" (when the customer didn't pay in time).
+Push notifications are also sent: "Your offer was chosen" ("You'll receive ₦1,620"), "Offer not chosen", "Payment received: go to pickup" and "Booking cancelled" (when the customer didn't pay in time).
 
 ---
 
