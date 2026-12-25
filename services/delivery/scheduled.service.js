@@ -25,6 +25,7 @@ import { sendNotification } from "../../utils/notification.js";
 import { distanceKm } from "../rider/common.js";
 import { workBlock, payableRiderFilter, companyApprovedFilter } from "../payments/commission.service.js";
 import { findCompanyAdminUser } from "../../utils/companyUser.js";
+import { stopsPreview } from "./stops.service.js";
 import { getActiveJobs, jobCapacityProblem } from "../rider/activeJob.service.js";
 
 export const scheduleConfig = () => ({
@@ -101,6 +102,7 @@ const marketplaceView = (d, here) => ({
   scheduledFor: d.schedule.scheduledFor,
   pickup: { address: d.pickup?.address, lat: d.pickup?.lat, lng: d.pickup?.lng },
   dropoff: { address: d.dropoff?.address, lat: d.dropoff?.lat, lng: d.dropoff?.lng },
+  ...stopsPreview(d),
   item: { type: d.itemDetails?.type, description: d.itemDetails?.description, weight: d.itemDetails?.weight },
   fare: d.fare?.totalFare,
   estimatedDistanceKm: d.estimatedDistanceKm,
@@ -116,7 +118,7 @@ export const listMarketplace = async (driver, { lat, lng, radiusKm } = {}) => {
   if (!here) throw new ScheduleError("Send your location as lat and lng", 400, "LOCATION_REQUIRED");
   const radius = Math.min(50, Math.max(1, Number(radiusKm) || scheduleConfig().marketplaceRadiusKm));
   const rows = await Delivery.find(openScheduledQuery(driver._id))
-    .select("referenceId schedule pickup dropoff itemDetails fare estimatedDistanceKm")
+    .select("referenceId schedule pickup dropoff stops itemDetails fare estimatedDistanceKm")
     .sort({ "schedule.scheduledFor": 1 })
     .limit(300)
     .lean();
@@ -129,7 +131,7 @@ export const listMarketplace = async (driver, { lat, lng, radiusKm } = {}) => {
 /** The rider's claimed upcoming scheduled deliveries. */
 export const listMyScheduled = async (driver) => {
   const rows = await Delivery.find({ "schedule.claimedBy": driver._id, "schedule.hold": true, status: "created" })
-    .select("referenceId schedule pickup dropoff itemDetails fare estimatedDistanceKm")
+    .select("referenceId schedule pickup dropoff stops itemDetails fare estimatedDistanceKm")
     .sort({ "schedule.scheduledFor": 1 })
     .lean();
   return { items: rows.map((d) => ({ ...marketplaceView(d), releaseAt: d.schedule.releaseAt })) };
@@ -356,7 +358,7 @@ export const announceNewScheduled = async ({ io, now = new Date() } = {}) => {
       { $set: { "schedule.announcedAt": now } },
       { new: true }
     )
-      .select("referenceId schedule pickup dropoff itemDetails fare estimatedDistanceKm rejectedByDrivers")
+      .select("referenceId schedule pickup dropoff stops itemDetails fare estimatedDistanceKm rejectedByDrivers")
       .lean();
     if (!d || d.pickup?.lat == null) continue;
 

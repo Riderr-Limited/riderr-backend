@@ -19,6 +19,7 @@ import Ride from "../../models/ride.model.js";
 import Errand from "../../models/errand.model.js";
 import POD from "../../models/pod.model.js";
 import { distanceKm } from "../rider/common.js";
+import { pendingStops } from "../delivery/stops.service.js";
 
 export const ACTIVE = {
   delivery: ["assigned", "picked_up", "rescue_requested"],
@@ -34,7 +35,7 @@ const LABEL = { delivery: "delivery", ride: "ride", errand: "errand", pod: "pay-
 const pt = (lat, lng) => (Number.isFinite(lat) && Number.isFinite(lng) ? { lat, lng } : null);
 
 const SOURCES = [
-  { type: "delivery", Model: Delivery, select: "referenceId status driverId pickup.lat pickup.lng dropoff.lat dropoff.lng", points: (d) => [pt(d.pickup?.lat, d.pickup?.lng), pt(d.dropoff?.lat, d.dropoff?.lng)] },
+  { type: "delivery", Model: Delivery, select: "referenceId status driverId pickup.lat pickup.lng dropoff.lat dropoff.lng stops.lat stops.lng stops.status stops.order", points: (d) => [pt(d.pickup?.lat, d.pickup?.lng), pt(d.dropoff?.lat, d.dropoff?.lng), ...pendingStops(d).map((s) => pt(s.lat, s.lng))] },
   { type: "ride", Model: Ride, select: "referenceId status driverId pickup.location dropoff.location", points: (r) => [pt(r.pickup?.location?.coordinates?.[1], r.pickup?.location?.coordinates?.[0]), pt(r.dropoff?.location?.coordinates?.[1], r.dropoff?.location?.coordinates?.[0])] },
   { type: "errand", Model: Errand, select: "referenceId status driverId pickupLocation.lat pickupLocation.lng destination.lat destination.lng", points: (e) => [pt(e.pickupLocation?.lat, e.pickupLocation?.lng), pt(e.destination?.lat, e.destination?.lng)] },
   { type: "pod", Model: POD, select: "referenceId status driverId pickup.lat pickup.lng dropoff.lat dropoff.lng", points: (p) => [pt(p.pickup?.lat, p.pickup?.lng), pt(p.dropoff?.lat, p.dropoff?.lng)] },

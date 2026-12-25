@@ -26,6 +26,7 @@ import { pendingRefundMessage } from "../payments/refund.service.js";
 import { underCommissionLimitFilter, payableRiderFilter, companyApprovedFilter } from "../payments/commission.service.js";
 import { notPausedFilter, acceptsPickup } from "../rider/schedule.service.js";
 import { filterForStacking } from "../rider/activeJob.service.js";
+import { stopsPreview } from "../delivery/stops.service.js";
 import { releaseDueScheduled, announceNewScheduled } from "../delivery/scheduled.service.js";
 
 const num = (v, d) => (Number.isFinite(Number(v)) && v !== "" && v != null ? Number(v) : d);
@@ -287,6 +288,7 @@ const KINDS = {
         referenceId: d.referenceId,
         pickup: d.pickup,
         dropoff: d.dropoff,
+        ...stopsPreview(d),
         fare: d.fare,
         payment: d.payment,
         itemDetails: d.itemDetails,

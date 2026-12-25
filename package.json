@@ -10,7 +10,7 @@
     "create-super-admin": "node scripts/createSuperAdmin.js",
     "seed-test": "node scripts/seedTestDeliveries.js",
     "seed-demo-merchant": "node scripts/seedDemoMerchant.js",
-    "test": "node tests/merchant.e2e.mjs && node tests/portal.e2e.mjs && node tests/negotiation.e2e.mjs",
+    "test": "node tests/merchant.e2e.mjs && node tests/portal.e2e.mjs && node tests/negotiation.e2e.mjs && node tests/multistop.e2e.mjs",
     "test:portal": "node tests/portal.e2e.mjs"
   },
   "repository": {

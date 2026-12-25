@@ -1,5 +1,6 @@
 import mongoose from "mongoose";
 import crypto from "crypto";
+import { closeStops } from "../services/delivery/stops.service.js";
 
 const deliverySchema = new mongoose.Schema({
   // Reference ID
@@ -131,6 +132,31 @@ const deliverySchema = new mongoose.Schema({
     name: String,
     phone: String,
     instructions: String,
+    // Several stops: which one this is (services/delivery/stops.service.js).
+    stopId: { type: mongoose.Schema.Types.ObjectId, default: undefined },
+  },
+
+  // Several drop-offs, in the customer's order. Not set for a single drop-off.
+  // `dropoff` and the recipient fields mirror the stop the rider is heading to.
+  stops: {
+    default: undefined,
+    type: [{
+      order: Number, // 1, 2, 3...
+      address: String,
+      lat: Number,
+      lng: Number,
+      name: String,
+      phone: String,
+      itemDescription: String,
+      instructions: String,
+      status: { type: String, enum: ["pending", "delivered"], default: "pending" },
+      deliveredAt: Date,
+      // This recipient's delivery code (hidden unless selected, like handover codes).
+      code: { type: String, select: false },
+      attempts: { type: Number, default: 0 },
+      verifiedAt: Date,
+      lockedAt: Date,
+    }],
   },
 
   // Item details
@@ -394,6 +420,8 @@ deliverySchema.pre("save", async function () {
       .toString("hex")
       .toUpperCase()}`;
   }
+  // Marked delivered by an admin or company: no stop is left open.
+  if (["delivered", "completed"].includes(this.status) && this.isModified("status")) closeStops(this);
   this.updatedAt = new Date();
 });
 

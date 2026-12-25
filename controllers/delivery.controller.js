@@ -20,6 +20,8 @@ import { verifyHandover, handoverErrorResponse, newHandoverCodes, getHandoverCod
 import { scheduleFromBooking, notOnHold, listMarketplace, claimScheduled, unclaimScheduled, listMyScheduled, scheduledSummary, notifyRiderOwner } from "../services/delivery/scheduled.service.js";
 import { priceDelivery, PricingError } from "../services/delivery/pricing.service.js";
 import { limitsFor, readAmount, newNegotiation, NegotiationError, customerNegotiationView } from "../services/delivery/negotiation.service.js";
+import { readStops, newStops, dropoffFields, completeCurrentStop, deliveredStops, hasStops, shorterOrder, stopEvents, stopsPreview, stopsView, StopsError } from "../services/delivery/stops.service.js";
+import { stopDeliveredResponse } from "../services/delivery/stopDelivered.js";
 import { openRequestsQuery, radiusFromQuery, requestRadiusKm, isPayable } from "../services/delivery/openRequests.service.js";
 
 /** The fare lines the app shows under the total. */
@@ -27,7 +29,11 @@ const fareBreakdownLines = (fare, distanceKm) => {
   const line = (label, amount, details) => ({ label, amount, formatted: `${Number(amount || 0).toLocaleString()}`, ...(details ? { details } : {}) });
   const b = fare.breakdown;
   if (!b) {
-    return [line("Base Fare", fare.baseFare), line("Distance Charge", fare.distanceFare, `${distanceKm.toFixed(1)} km`)];
+    return [
+      line("Base Fare", fare.baseFare),
+      line("Distance Charge", fare.distanceFare, `${distanceKm.toFixed(1)} km`),
+      ...(fare.extraStops ? [line("Extra Stops", fare.extraStopsCharge, `${fare.extraStops} extra`)] : []),
+    ];
   }
   const lines = [
     line("Base Fare", b.baseFare, b.includedKm ? `includes the first ${b.includedKm} km` : undefined),
@@ -35,6 +41,7 @@ const fareBreakdownLines = (fare, distanceKm) => {
     line("Pickup Charge", b.pickupDifficultyCharge),
     line("Traffic Allowance", b.trafficAllowance, b.trafficLevel === "heavy" ? "heavy traffic" : undefined),
     line("Service Charge", b.serviceCharge),
+    ...(b.extraStops ? [line("Extra Stops", b.extraStopsCharge, `${b.extraStops} extra`)] : []),
   ];
   if (b.demandMultiplier !== 1) lines.push(line("Demand Adjustment", Math.round((b.calculatedFare - b.subtotal) * 100) / 100, `x${b.demandMultiplier}`));
   if (b.minimumAdjustment > 0) lines.push(line("Minimum Fare Adjustment", b.minimumAdjustment, `minimum fare ₦${b.minimumFare.toLocaleString()}`));
@@ -486,6 +493,7 @@ export const getNearbyDeliveryRequests = async (req, res) => {
           phone: delivery.dropoff.phone || "Phone not specified",
           instructions: delivery.dropoff.instructions || "",
         },
+        ...stopsPreview(delivery),
         recipientName: delivery.recipientName,
         recipientPhone: delivery.recipientPhone,
         itemDetails: delivery.itemDetails,
@@ -1159,6 +1167,15 @@ export const completeDelivery = async (req, res) => {
       return handoverErrorResponse(res, e);
     }
 
+    // Several stops: hand over this one and carry on to the next.
+    const step = completeCurrentStop(delivery);
+    if (step?.next) {
+      await delivery.save({ session });
+      await session.commitTransaction();
+      session.endSession();
+      return stopDeliveredResponse(req, res, delivery, step);
+    }
+
     // Mark as delivered (waiting for customer verification)
     delivery.status = "delivered";
     delivery.deliveredAt = new Date();
@@ -1228,6 +1245,38 @@ export const completeDelivery = async (req, res) => {
   }
 };
 
+
+/**
+ * Several stops: the rider goes to another stop next (POST
+ * /:deliveryId/stops/:stopId/next), e.g. when a recipient isn't in yet.
+ */
+export const setNextStop = async (req, res) => {
+  try {
+    const { deliveryId, stopId } = req.params;
+    const driver = await Driver.findOne({ userId: req.user._id }).select("_id").lean();
+    const delivery = driver && (await Delivery.findOne({ _id: deliveryId, driverId: driver._id, status: { $in: ["assigned", "picked_up"] } }));
+    if (!delivery || !hasStops(delivery)) {
+      return res.status(404).json({ success: false, message: "Delivery not found or not assigned to you" });
+    }
+    const stop = delivery.stops.id(stopId);
+    if (!stop) return res.status(404).json({ success: false, code: "STOP_NOT_FOUND", message: "Stop not found" });
+    // Only while the stop is still open, even if it's being delivered right now.
+    const updated = await Delivery.findOneAndUpdate(
+      { _id: delivery._id, driverId: driver._id, status: delivery.status, stops: { $elemMatch: { _id: stop._id, status: "pending" } } },
+      { $set: dropoffFields(stop) },
+      { new: true }
+    ).lean();
+    if (!updated) return res.status(409).json({ success: false, code: "STOP_ALREADY_DELIVERED", message: "This stop is already delivered" });
+    res.status(200).json({
+      success: true,
+      message: `Next stop: ${stop.address}`,
+      data: { delivery: { _id: updated._id, status: updated.status, dropoff: updated.dropoff, recipientName: updated.recipientName, recipientPhone: updated.recipientPhone, ...stopsView(updated) } },
+    });
+  } catch (error) {
+    console.error(" Set next stop error:", error);
+    res.status(500).json({ success: false, message: "Failed to change the next stop" });
+  }
+};
 
 /**
  *  FIXED: Get driver's active delivery with complete details
@@ -1598,7 +1647,7 @@ export const trackDelivery = async (req, res) => {
     const { deliveryId } = req.params;
 
     const delivery = await Delivery.findById(deliveryId)
-      .select("status pickup dropoff driverId driverDetails companyId companyDetails customerId estimatedPickupTime recipientName recipientPhone fare createdAt assignedAt pickedUpAt deliveredAt")
+      .select("status pickup dropoff stops driverId driverDetails companyId companyDetails customerId estimatedPickupTime recipientName recipientPhone fare createdAt assignedAt pickedUpAt deliveredAt")
       .lean();
 
     if (!delivery) {
@@ -1654,6 +1703,7 @@ export const trackDelivery = async (req, res) => {
         time: delivery.pickedUpAt,
         description: "Package picked up",
       });
+    timeline.push(...stopEvents(delivery));
     if (delivery.deliveredAt)
       timeline.push({
         event: "delivered",
@@ -2303,7 +2353,16 @@ export const calculateDeliveryFare = async (req, res) => {
       itemWeight,
     } = req.body;
 
-    if (!pickupLat || !pickupLng || !dropoffLat || !dropoffLng) {
+    // Several drop-offs: `stops` instead of dropoffLat / dropoffLng.
+    let stops;
+    try {
+      stops = readStops(req.body.stops);
+    } catch (e) {
+      if (e instanceof StopsError) return res.status(e.statusCode).json(e.body);
+      throw e;
+    }
+
+    if (!pickupLat || !pickupLng || (!stops && (!dropoffLat || !dropoffLng))) {
       return res.status(400).json({
         success: false,
         message: "Pickup and dropoff coordinates are required",
@@ -2314,10 +2373,9 @@ export const calculateDeliveryFare = async (req, res) => {
       lat: parseFloat(pickupLat),
       lng: parseFloat(pickupLng),
     };
-    const dropoff = {
-      lat: parseFloat(dropoffLat),
-      lng: parseFloat(dropoffLng),
-    };
+    const dropoff = stops
+      ? { lat: stops[0].lat, lng: stops[0].lng }
+      : { lat: parseFloat(dropoffLat), lng: parseFloat(dropoffLng) };
 
     if (
       isNaN(pickup.lat) ||
@@ -2360,7 +2418,7 @@ export const calculateDeliveryFare = async (req, res) => {
     // Road distance, limits and fare: shared with merchant quotes.
     let priced;
     try {
-      priced = await priceDelivery({ pickup, dropoff, itemType, itemWeight });
+      priced = await priceDelivery({ pickup, dropoff, stops, itemType, itemWeight });
     } catch (e) {
       if (e instanceof PricingError) return res.status(e.statusCode).json(e.body);
       throw e;
@@ -2371,6 +2429,22 @@ export const calculateDeliveryFare = async (req, res) => {
     console.log(` Distance calculated: ${distance.toFixed(2)} km`);
 
     const estimatedDurationMin = priced.durationMin;
+
+    // A better order for the stops, offered only when it really is shorter by road.
+    let suggestedOrder = null;
+    const order = stops && shorterOrder(pickup, stops);
+    if (order) {
+      const better = await priceDelivery({ pickup, stops: order.map((i) => stops[i]), itemType, itemWeight }).catch(() => null);
+      if (better && better.distanceKm < distance && better.fare.totalFare <= fareDetails.totalFare) {
+        suggestedOrder = {
+          order, // positions in the `stops` sent
+          distanceKm: parseFloat(better.distanceKm.toFixed(2)),
+          totalFare: better.fare.totalFare,
+          savesKm: parseFloat((distance - better.distanceKm).toFixed(1)),
+          savesFare: fareDetails.totalFare - better.fare.totalFare,
+        };
+      }
+    }
 
     let nearbyDriversCount = 0;
     let nearbyDriversInfo = [];
@@ -2491,6 +2565,7 @@ export const calculateDeliveryFare = async (req, res) => {
           city: dropoffAddress.addressComponents?.city || "",
           state: dropoffAddress.addressComponents?.state || "",
         },
+        ...(stops ? { stops: stops.map((s, i) => ({ order: i + 1, lat: s.lat, lng: s.lng, address: s.address })), suggestedOrder } : {}),
         itemDetails: {
           type: itemType || "parcel",
           weight: parseFloat(itemWeight) || 1,
@@ -2565,11 +2640,6 @@ export const createDeliveryRequest = async (req, res) => {
       pickupLng,
       pickupName,
       pickupPhone,
-      dropoffAddress,
-      dropoffLat,
-      dropoffLng,
-      recipientName,
-      recipientPhone,
       itemType,
       itemDescription,
       itemWeight,
@@ -2577,6 +2647,21 @@ export const createDeliveryRequest = async (req, res) => {
       quoteId,
       expectedFare,
     } = req.body;
+
+    // Several drop-offs: `stops` instead of the dropoff and recipient fields.
+    // One stop is just a normal delivery.
+    let stops;
+    try {
+      stops = readStops(req.body.stops, { contacts: true });
+    } catch (e) {
+      if (e instanceof StopsError) return res.status(e.statusCode).json(e.body);
+      throw e;
+    }
+    const { dropoffAddress, dropoffLat, dropoffLng, recipientName, recipientPhone } = stops
+      ? { dropoffAddress: stops[0].address, dropoffLat: stops[0].lat, dropoffLng: stops[0].lng, recipientName: stops[0].name, recipientPhone: stops[0].phone }
+      : req.body;
+    const onlyStop = stops?.length === 1 ? stops[0] : null;
+    if (onlyStop) stops = null;
 
     if (!pickupLat || !pickupLng || !dropoffLat || !dropoffLng) {
       return res.status(400).json({
@@ -2645,11 +2730,17 @@ export const createDeliveryRequest = async (req, res) => {
         console.log(` Auto-resolved dropoff: ${resolvedDropoffAddress}`);
       }
     }
+    if (stops) {
+      await Promise.all(stops.map(async (s, i) => {
+        if (!s.address) s.address = (i === 0 ? resolvedDropoffAddress : (await smartReverseGeocode(s.lat, s.lng))?.formattedAddress) || `${s.lat}, ${s.lng}`;
+      }));
+      stops = newStops(stops);
+    }
 
     // Road distance, limits and fare: shared with merchant quotes.
     let priced;
     try {
-      priced = await priceDelivery({ pickup, dropoff, itemType, itemWeight });
+      priced = await priceDelivery({ pickup, dropoff, stops, itemType, itemWeight });
     } catch (e) {
       if (e instanceof PricingError) return res.status(e.statusCode).json(e.body);
       throw e;
@@ -2716,14 +2807,16 @@ export const createDeliveryRequest = async (req, res) => {
         lng: dropoff.lng,
         name: recipientName,
         phone: recipientPhone,
+        ...(onlyStop?.instructions ? { instructions: onlyStop.instructions } : {}),
       },
 
       recipientName: recipientName,
       recipientPhone: recipientPhone,
+      ...(stops ? { stops, ...dropoffFields(stops[0]) } : {}),
 
       itemDetails: {
         type: itemType || "parcel",
-        description: itemDescription,
+        description: itemDescription || onlyStop?.itemDescription,
         weight: parseFloat(itemWeight) || 1,
       },
 
@@ -2753,7 +2846,7 @@ export const createDeliveryRequest = async (req, res) => {
       status: "created",
 
       // Pickup and drop-off codes (QR + 6 digits) for the handover.
-      handover: newHandoverCodes(),
+      handover: newHandoverCodes({ dropoff: !stops }),
       ...(schedule ? { schedule } : {}),
 
       dispatch: { enabled: dispatchConfig().enabled },
@@ -2870,6 +2963,7 @@ export const createDeliveryRequest = async (req, res) => {
             status: delivery.status,
             pickup: delivery.pickup,
             dropoff: delivery.dropoff,
+            ...stopsView(delivery),
             recipientName: delivery.recipientName,
             fare: delivery.fare,
             estimatedDistanceKm: delivery.estimatedDistanceKm,
@@ -2904,6 +2998,7 @@ export const createDeliveryRequest = async (req, res) => {
             status: delivery.status,
             pickup: delivery.pickup,
             dropoff: delivery.dropoff,
+            ...stopsView(delivery),
             fare: delivery.fare,
             payment: delivery.payment,
             createdAt: delivery.createdAt,
@@ -2924,6 +3019,7 @@ export const createDeliveryRequest = async (req, res) => {
           status: delivery.status,
           pickup: delivery.pickup,
           dropoff: delivery.dropoff,
+          ...stopsView(delivery),
           recipientName: delivery.recipientName,
           fare: delivery.fare,
           estimatedDistanceKm: delivery.estimatedDistanceKm,
@@ -3045,6 +3141,7 @@ export const getCustomerActiveDelivery = async (req, res) => {
       timeline.push({ event: "assigned", time: delivery.assignedAt, description: "Driver assigned", icon: "" });
     if (delivery.pickedUpAt)
       timeline.push({ event: "picked_up", time: delivery.pickedUpAt, description: "Package picked up", icon: "" });
+    timeline.push(...stopEvents(delivery).map((e) => ({ ...e, icon: "" })));
 
     let currentStep = "awaiting_driver";
     let nextStep = "";
@@ -4011,6 +4108,18 @@ export const cancelDeliveryWithRefund = async (req, res) => {
       });
     }
 
+    // Several stops and some already delivered: the work is part done, so it
+    // can't be cancelled for a refund. An admin still can.
+    if (!isAdmin && deliveredStops(delivery).length > 0) {
+      await session.abortTransaction();
+      session.endSession();
+      return res.status(409).json({
+        success: false,
+        code: 'STOPS_ALREADY_DELIVERED',
+        message: `${deliveredStops(delivery).length} of ${delivery.stops.length} stops are already delivered, so this delivery can't be cancelled. Contact Riderr support if something is wrong.`,
+      });
+    }
+
     // 
     // REFUND LOGIC
     // 
@@ -4259,6 +4368,7 @@ export const assignCompanyToDelivery = async (req, res) => {
             referenceId: delivery.referenceId,
             pickup: delivery.pickup,
             dropoff: delivery.dropoff,
+            ...stopsView(delivery),
             fare: delivery.fare,
             payment: delivery.payment,
           }));

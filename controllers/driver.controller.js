@@ -16,6 +16,8 @@ import { sendNotification } from "../utils/notification.js";
 import { visibleToDriverFilter, isOfferedTo, onDriverRejected } from "../services/dispatch/dispatch.service.js";
 import { getActiveJob, getActiveJobs, activeJobBlock, riderBusyBlock, capacityBlock, stackingContext, jobCapacityProblem, maxActiveJobs, stackRadiusKm } from "../services/rider/activeJob.service.js";
 import { verifyHandover, handoverErrorResponse } from "../services/delivery/handover.service.js";
+import { completeCurrentStop, stopsPreview } from "../services/delivery/stops.service.js";
+import { stopDeliveredResponse } from "../services/delivery/stopDelivered.js";
 import { notOnHold } from "../services/delivery/scheduled.service.js";
 import { openRequestsQuery, radiusFromQuery } from "../services/delivery/openRequests.service.js";
 
@@ -1435,6 +1437,14 @@ export const completeDelivery = async (req, res) => {
       }
     }
 
+    // Several stops: hand over this one and carry on to the next.
+    const step = completeCurrentStop(delivery);
+    if (step?.next) {
+      await delivery.save({ session });
+      await session.commitTransaction();
+      session.endSession();
+      return stopDeliveredResponse(req, res, delivery, step);
+    }
 
     // Update delivery status
     delivery.status = "delivered";
@@ -2914,6 +2924,7 @@ export const getNearbyDeliveryRequests = async (req, res) => {
             phone: delivery.dropoff.phone || "Phone not specified",
             instructions: delivery.dropoff.instructions || "",
           },
+          ...stopsPreview(delivery),
           recipientName: delivery.recipientName,
           recipientPhone: delivery.recipientPhone,
           itemDetails: delivery.itemDetails,

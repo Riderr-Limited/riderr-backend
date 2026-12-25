@@ -1,11 +1,11 @@
 // services/pricing/fareEngine.js
 // Riderr's dynamic fare engine: rate cards by city and vehicle type.
 //
-//   F = max(minimumFare, roundUp((B + Dr + P + T + S) x M, roundTo))
+//   F = max(minimumFare, roundUp((B + Dr + P + T + S + X) x M, roundTo))
 //
 // B base fare (covers the first includedKm), Dr distance charge beyond that,
-// P pickup difficulty, T traffic allowance, S service charge, M demand
-// multiplier. The minimum is applied after the multiplier and the rounding, so
+// P pickup difficulty, T traffic allowance, S service charge, X extra stops
+// (extraStopCharge for each drop-off after the first), M demand multiplier. The minimum is applied after the multiplier and the rounding, so
 // the final fare is never below it.
 //
 // Both channels use it when the pickup is inside a card's area:
@@ -16,6 +16,9 @@
 // The backend is the only place fares are worked out; apps show what it returns.
 import PricingRateCard from "../../models/pricingRateCard.model.js";
 import { MerchantError } from "../partner/common.js";
+
+/** Per drop-off after the first, where a card doesn't set its own. */
+export const DEFAULT_EXTRA_STOP_CHARGE = 500;
 
 export const VEHICLE_TYPES = ["bike", "car", "van", "truck"];
 const VEHICLE_ALIASES = { motorcycle: "bike", motorbike: "bike", okada: "bike", bike: "bike", car: "car", van: "van", truck: "truck" };
@@ -35,6 +38,7 @@ export const DEFAULT_CARDS = [
     heavyTrafficAllowance: null,
     heavyTrafficSpeedKmh: 12,
     serviceCharge: 100,
+    extraStopCharge: DEFAULT_EXTRA_STOP_CHARGE,
     demandMultiplier: 1,
     minimumFare: 1500,
     roundTo: 50,
@@ -52,6 +56,7 @@ const NUMBER_LIMITS = {
   trafficAllowance: [0, 1_000_000],
   heavyTrafficSpeedKmh: [1, 100],
   serviceCharge: [0, 1_000_000],
+  extraStopCharge: [0, 1_000_000],
   demandMultiplier: [0.5, 5],
   minimumFare: [0, 1_000_000],
   roundTo: [1, 1000],
@@ -87,7 +92,7 @@ export const trafficLevelFor = (card, { distanceKm, durationMin } = {}) => {
  * Returns the full breakdown, including the calculated fare before rounding
  * and the minimum, and how much each of those added.
  */
-export const computeFare = (card, { km, traffic = "normal" }) => {
+export const computeFare = (card, { km, traffic = "normal", extraStops = 0 }) => {
   const distanceKm = Math.max(0, Number(km) || 0);
   const chargeableKm = Math.max(0, distanceKm - (card.includedKm || 0));
   const baseFare = card.baseFare;
@@ -98,7 +103,8 @@ export const computeFare = (card, { km, traffic = "normal" }) => {
     ? card.heavyTrafficAllowance
     : card.trafficAllowance || 0;
   const serviceCharge = card.serviceCharge || 0;
-  const subtotal = round2(baseFare + distanceFare + pickupDifficultyCharge + trafficAllowance + serviceCharge);
+  const extraStopsCharge = extraStops > 0 ? round2(extraStops * (card.extraStopCharge ?? DEFAULT_EXTRA_STOP_CHARGE)) : 0;
+  const subtotal = round2(baseFare + distanceFare + pickupDifficultyCharge + trafficAllowance + serviceCharge + extraStopsCharge);
   const demandMultiplier = card.demandMultiplier ?? 1;
   const calculatedFare = round2(subtotal * demandMultiplier);
   const step = card.roundTo || 1;
@@ -118,6 +124,7 @@ export const computeFare = (card, { km, traffic = "normal" }) => {
     trafficLevel,
     trafficAllowance,
     serviceCharge,
+    ...(extraStops > 0 ? { extraStops, extraStopsCharge } : {}),
     subtotal,
     demandMultiplier,
     calculatedFare,
@@ -189,6 +196,7 @@ export const cardView = (c) => ({
   heavyTrafficAllowance: c.heavyTrafficAllowance ?? null,
   heavyTrafficSpeedKmh: c.heavyTrafficSpeedKmh,
   serviceCharge: c.serviceCharge,
+  extraStopCharge: c.extraStopCharge ?? DEFAULT_EXTRA_STOP_CHARGE,
   demandMultiplier: c.demandMultiplier,
   minimumFare: c.minimumFare,
   roundTo: c.roundTo,
@@ -295,5 +303,7 @@ export const previewCard = async (cardId, query = {}) => {
   if (!Number.isFinite(km) || km < 0 || km > 2000) throw bad("km must be a number of kilometres");
   const traffic = query.traffic === undefined ? "normal" : String(query.traffic);
   if (!["normal", "heavy"].includes(traffic)) throw bad("traffic must be normal or heavy");
-  return computeFare(c, { km, traffic });
+  const stops = query.stops === undefined ? 1 : Number(query.stops);
+  if (!Number.isInteger(stops) || stops < 1 || stops > 20) throw bad("stops must be the number of drop-offs (1 or more)");
+  return computeFare(c, { km, traffic, extraStops: stops - 1 });
 };

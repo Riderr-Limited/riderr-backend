@@ -5,7 +5,7 @@ How Riderr prices deliveries by **city and vehicle type**, and the admin endpoin
 ## The formula
 
 ```text
-F = max(minimumFare, roundUp((B + Dr + P + T + S) × M, roundTo))
+F = max(minimumFare, roundUp((B + Dr + P + T + S + X) × M, roundTo))
 ```
 
 | Symbol | Field | Meaning |
@@ -15,6 +15,7 @@ F = max(minimumFare, roundUp((B + Dr + P + T + S) × M, roundTo))
 | P | `pickupDifficultyCharge` | Pickup difficulty charge |
 | T | `trafficAllowance` | Traffic allowance. In heavy traffic, `heavyTrafficAllowance` if set |
 | S | `serviceCharge` | Service or operational charge |
+| X | `extraStopCharge` | For each drop-off after the first ([several stops](RIDERR_APP_API.md#several-stops-one-delivery-2-to-5-recipients)); 0 with one drop-off |
 | M | `demandMultiplier` | Demand multiplier, applied to the whole subtotal |
 | | `roundTo` | The fare is rounded **up** to a multiple of this |
 | | `minimumFare` | Applied **after** the multiplier and the rounding, so the final fare is never below it |
@@ -46,6 +47,7 @@ The first time pricing runs, the server creates this card. The values are initia
 | `trafficAllowance` | ₦100 |
 | `heavyTrafficAllowance` | `null` (same as normal) |
 | `serviceCharge` | ₦100 |
+| `extraStopCharge` | ₦500 |
 | `demandMultiplier` | 1.0 |
 | `minimumFare` | **₦1,500** |
 | `roundTo` | ₦50 |
@@ -76,7 +78,7 @@ The first time pricing runs, the server creates this card. The values are initia
 | `POST` | `/rate-cards` | Create a card for a city and vehicle type |
 | `GET` | `/rate-cards/:cardId` | One card |
 | `PATCH` | `/rate-cards/:cardId` | Change a card (only the fields sent) |
-| `GET` | `/rate-cards/:cardId/preview?km=&traffic=` | What a delivery would cost on it now |
+| `GET` | `/rate-cards/:cardId/preview?km=&traffic=&stops=` | What a delivery would cost on it now |
 
 ### The rate card object
 
@@ -96,6 +98,7 @@ The first time pricing runs, the server creates this card. The values are initia
   "heavyTrafficAllowance": null,
   "heavyTrafficSpeedKmh": 12,
   "serviceCharge": 100,
+  "extraStopCharge": 500,
   "demandMultiplier": 1,
   "minimumFare": 1500,
   "roundTo": 50,
@@ -121,7 +124,7 @@ The first time pricing runs, the server creates this card. The values are initia
 
 | Field | Range |
 |---|---|
-| `minimumFare`, `baseFare`, `pickupDifficultyCharge`, `trafficAllowance`, `serviceCharge` | 0 – 1,000,000 (naira) |
+| `minimumFare`, `baseFare`, `pickupDifficultyCharge`, `trafficAllowance`, `serviceCharge`, `extraStopCharge` | 0 – 1,000,000 (naira) |
 | `heavyTrafficAllowance` | 0 – 1,000,000, or `null` to use `trafficAllowance` |
 | `includedKm` | 0 – 500 |
 | `pricePerKm` | 0 – 100,000 |
@@ -151,6 +154,7 @@ The first time pricing runs, the server creates this card. The values are initia
   "pickupDifficultyCharge": 50,
   "trafficAllowance": 100,
   "serviceCharge": 100,
+  "extraStopCharge": 500,
   "demandMultiplier": 1,
   "minimumFare": 2500,
   "roundTo": 50
@@ -204,7 +208,7 @@ The response is the full breakdown:
 }
 ```
 
-- **`calculatedFare`:** (B + Dr + P + T + S) × M, before rounding and the minimum.
+- **`calculatedFare`:** (B + Dr + P + T + S + X) × M, before rounding and the minimum.
 - **`roundingAdjustment`:** what rounding up added.
 - **`minimumAdjustment`:** what the minimum added.
 - **`totalFare`:** the final fare.

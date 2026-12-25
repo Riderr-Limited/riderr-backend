@@ -366,6 +366,8 @@ Accepting a job that hasn't been offered to this rider yet returns `403 NOT_OFFE
 | Decline | `POST /deliveries/:deliveryId/reject` `{ "reason": "Too far" }` | Only open requests (`NOT_OPEN` otherwise). Declining doesn't count as a cancellation |
 | Picked up | `POST /deliveries/:deliveryId/start { "code" }` | The sender's pickup code: the 6 digits or the scanned QR text. `CODE_REQUIRED`, `CODE_INVALID` (`attemptsLeft`), `423 CODE_LOCKED` after 5 wrong tries. **When the delivery has `handover.pickupCodeRequired: false`** (merchant deliveries), don't ask for a code: send `{}` |
 | Delivered | `POST /deliveries/:deliveryId/complete { "code" }` | The recipient's delivery code, same rules ([details](DRIVER_API.md#pickup-and-delivery-codes-qr-or-6-digits)) |
+| Delivered, several stops | the same endpoint, once per stop | Checks the code of the stop in `dropoff`. While stops remain: `data.allDelivered: false`, `stopsRemaining`, and `data.delivery` with the new `dropoff` and `stops`; keep the job open. `409 CODE_FOR_OTHER_STOP`: the code belongs to another recipient (not counted as a wrong try). See [Several stops](#several-stops-one-delivery-2-to-5-recipients) |
+| Change the next stop | `POST /deliveries/:deliveryId/stops/:stopId/next` | E.g. a recipient isn't in yet. `409 STOP_ALREADY_DELIVERED` |
 | Current job | `GET /deliveries/driver/active` | |
 | History | `GET /deliveries/driver/my-deliveries` | |
 | Details | `GET /deliveries/:deliveryId` | Only the customer, the assigned rider, the company and admins can see it |
@@ -1040,6 +1042,24 @@ Response:
 
 **Rider cancellations:** the customer gets "Finding you another rider" (`delivery:redispatched`), and pays nothing extra. After 3 rider cancellations the delivery is cancelled with a full refund (`delivery:cancelled`).
 
+### Several stops (one delivery, 2 to 5 recipients)
+
+One pickup, one rider and one payment, delivered to several places. Send **`stops` instead of** `dropoffAddress`, `dropoffLat`, `dropoffLng`, `recipientName` and `recipientPhone`, in both `POST /deliveries/calculate-fare` and `POST /deliveries/request`:
+```json
+{ "pickupLat": 11.989, "pickupLng": 8.478, "stops": [
+    { "lat": 11.968, "lng": 8.539, "address": "Zoo Road", "recipientName": "Aisha", "recipientPhone": "0807...", "itemDescription": "Blue bag" },
+    { "lat": 12.013, "lng": 8.536, "address": "Sabon Gari", "recipientName": "Bala", "recipientPhone": "0807...", "instructions": "Gate 4" } ] }
+```
+- `calculate-fare` only needs `lat` and `lng`. Booking also needs each `recipientName` and `recipientPhone`; `itemDescription` and `instructions` are optional.
+- **Fare:** the road distance of the whole route, plus `extraStopCharge` (default ₦500, set per city on the [rate card](RATE_CARDS_API.md)) for each stop after the first.
+- **`data.suggestedOrder`** (`calculate-fare`): `null`, or a shorter order: `{ order: [1, 0], distanceKm, totalFare, savesKm, savesFare }`. `order` holds positions in the `stops` you sent. Offer it to the customer; stops are never reordered for them.
+- Works with `negotiate` and `scheduledFor`. A list with one stop is booked as a normal delivery.
+- **Every delivery response** has `stops: [{ _id, order, address, lat, lng, name, phone, itemDescription, instructions, status: "pending" | "delivered", deliveredAt }]`. **`dropoff` and `recipientName` are always the stop the rider is heading to now** (`dropoff.stopId`). Deliveries with one drop-off have no `stops`.
+- **Codes:** `GET /deliveries/:deliveryId/codes` adds `stops: [{ stopId, order, name, phone, address, code, qr, verified, locked }]`: a different code for each recipient.
+- The delivery stays `picked_up` until the last stop. After each one the customer gets a `stop_delivered` notification and the `delivery:stop_delivered` socket event `{ deliveryId, stopId, nextStopId, delivered, total }`.
+- **Cancelling** isn't possible once a stop is delivered: `409 STOPS_ALREADY_DELIVERED` (an admin still can).
+- Errors: `400 INVALID_STOPS` and `LOCATIONS_TOO_CLOSE` (`stop` = position of the bad one), `400 TOO_MANY_STOPS` (`maxStops`).
+
 ### Pickup and delivery codes
 
 Every delivery has **two codes**, each shown as a **QR code and 6 digits**. The rider must scan or type them, so the item can't be marked picked up or delivered without the sender and recipient.
@@ -1202,6 +1222,7 @@ Set these in the hosting dashboard (Render), not only in `.env`. All are optiona
 | `COMMISSION_OWED_LIMIT` | `5000` | Cash commission a rider can owe before being blocked (`0` = no limit) |
 | `REFUND_MODE` | manual | `auto` sends Flutterwave refunds automatically |
 | `REFUND_PROCESSING_TIME` | `3 working days` | Text shown to customers |
+| `MAX_DELIVERY_STOPS` | `5` | Most drop-offs in one delivery |
 | `RIDE_ALLOW_CASH` | `false` | Allow cash rides |
 | `RIDE_CANCELLATION_FEE` | `200` | Customer fee after a rider accepts |
 | `RIDE_MAX_REDISPATCHES`, `DELIVERY_MAX_REDISPATCHES` | `3` | Rider cancellations before the job is cancelled and refunded |

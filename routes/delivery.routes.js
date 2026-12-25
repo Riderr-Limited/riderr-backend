@@ -11,6 +11,7 @@ import {
   rejectDelivery,
   startDelivery,
   completeDelivery,
+  setNextStop,
   getDriverActiveDelivery,
   getDriverDeliveries,
   getDriverDeliveryStats,
@@ -232,6 +233,8 @@ router.post('/:deliveryId/offers/:offerId/select', protect, authorize('customer'
 router.post('/:deliveryId/reject', protect, authorize('driver'), rejectDelivery);
 router.post('/:deliveryId/start', protect, authorize('driver'), startDelivery);
 router.post('/:deliveryId/complete', protect, authorize('driver'), completeDelivery);
+// Several stops: the rider goes to this one next instead.
+router.post('/:deliveryId/stops/:stopId/next', protect, authorize('driver'), setNextStop);
 
 /**
  * @swagger

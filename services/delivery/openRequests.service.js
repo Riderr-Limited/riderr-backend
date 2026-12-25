@@ -13,6 +13,7 @@ import { notOnHold } from "./scheduled.service.js";
 import { stackingContext } from "../rider/activeJob.service.js";
 import { workBlock } from "../payments/commission.service.js";
 import { distanceKm } from "../rider/common.js";
+import { stopsPreview } from "./stops.service.js";
 
 /** What a rider sees of a negotiation: the customer's price and their own offer only. */
 const riderNegotiationView = (d, driverId) => {
@@ -80,7 +81,7 @@ export const listOpenRequests = async (driver, { lat, lng, radiusKm, limit = 50,
   const block = acceptBlock(driver, stack);
 
   const rows = await Delivery.find(openRequestsQuery(driver._id))
-    .select("referenceId pickup dropoff itemDetails fare payment estimatedDistanceKm estimatedDurationMin createdAt dispatch customerId recipientName negotiation +negotiation.offers")
+    .select("referenceId pickup dropoff stops itemDetails fare payment estimatedDistanceKm estimatedDurationMin createdAt dispatch customerId recipientName negotiation +negotiation.offers")
     .populate("customerId", "name rating avatarUrl")
     .sort({ createdAt: -1 })
     .limit(200)
@@ -99,6 +100,7 @@ export const listOpenRequests = async (driver, { lat, lng, radiusKm, limit = 50,
       referenceId: d.referenceId,
       pickup: { address: d.pickup.address, lat: d.pickup.lat, lng: d.pickup.lng },
       dropoff: { address: d.dropoff?.address, lat: d.dropoff?.lat, lng: d.dropoff?.lng },
+      ...stopsPreview(d),
       item: { type: d.itemDetails?.type, description: d.itemDetails?.description, weight: d.itemDetails?.weight },
       fare: d.fare?.totalFare,
       currency: d.fare?.currency || "NGN",
